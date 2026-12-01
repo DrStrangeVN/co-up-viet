@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CO_UP_PUZZLES,
   NO_CAP_LIMIT,
@@ -204,14 +204,24 @@ describe('Jieqi FEN, AI fairness, Puzzles & Elo', () => {
       p.faceDown ? { ...p, type: p.posType === 'R' ? 'P' : 'R' } : p,
     );
 
-    const moveA = pickBestBotMove(stateA, 'hard');
-    const moveB = pickBestBotMove(stateB, 'hard');
+    const search = (state: typeof stateA) => {
+      // Give both searches the same clock budget regardless of CPU contention.
+      let ticks = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => 1_700_000_000_000 + 100 * ticks++);
+      try { return pickBestBotMove(state, 'hard'); }
+      finally { clock.mockRestore(); }
+    };
+    const moveA = search(stateA);
+    const moveB = search(stateB);
     expect(moveA).not.toBeNull();
     expect(moveB).not.toBeNull();
     expect(moveA?.fromR).toBe(moveB?.fromR);
     expect(moveA?.fromC).toBe(moveB?.fromC);
     expect(moveA?.toR).toBe(moveB?.toR);
     expect(moveA?.toC).toBe(moveB?.toC);
+    expect(moveA?.score).toBe(moveB?.score);
+    expect(moveA?.nodes).toBe(moveB?.nodes);
+    expect(moveA?.depthReached).toBe(moveB?.depthReached);
   });
 
   it('verifies all curated puzzles have legal solution moves', () => {

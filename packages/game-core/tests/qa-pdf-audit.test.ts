@@ -5,6 +5,7 @@ import {
   evaluateRepetitionOutcome,
   formatMoveForPerspective,
   legalMovesForPiece,
+  materialDead,
   pieceChar,
   previewMoveOutcomeWarning,
   sanitizeStateForViewer,
@@ -186,5 +187,25 @@ describe('QA PDF Section 6 & 8 edge cases', () => {
     if (!res.ok) return;
     expect(formatMoveForPerspective(res.record, false)).toContain('cột 1, hàng 7 đến cột 1, hàng 6');
     expect(formatMoveForPerspective(res.record, true)).toContain('cột 9, hàng 4 đến cột 9, hàng 5');
+  });
+});
+
+
+describe('Mode-specific ending adjudication', () => {
+  it('allows revealed Advisors/Elephants to deliver Cờ Úp mate instead of declaring insufficient material', () => {
+    const pieces = [
+      mk(1, 'black', 'G', 0, 4), mk(2, 'red', 'G', 9, 3),
+      mk(3, 'red', 'A', 2, 2), mk(4, 'red', 'A', 1, 4), mk(5, 'red', 'E', 3, 2),
+    ];
+    expect(materialDead(pieces, 'co_up')).toBe(false);
+    expect(materialDead(pieces, 'co_tuong')).toBe(true);
+    const state = createInitialGameState('flip', pieces, 'red', 'co_up');
+    expect(previewMoveOutcomeWarning(state, 3, { r: 1, c: 3, capId: null })).toBeNull();
+    const result = applyMove(state, 2, 2, 1, 3);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.over).toBe(true);
+    expect(result.state.winner).toBe('red');
+    expect(result.state.winReason).toContain('chiếu bí');
   });
 });

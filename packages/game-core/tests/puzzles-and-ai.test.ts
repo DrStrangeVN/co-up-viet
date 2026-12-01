@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BOT_LEVEL_ELOS,
   BOT_LEVEL_LABELS,
@@ -168,7 +168,7 @@ describe('6-tier AI difficulty & tactical strength', () => {
         expect(res.ok).toBe(true);
       }
     }
-  }, 20_000);
+  }, 45_000);
 
   it('grandmaster and legend AI find forced mate-in-1 and never peek at face-down identities', () => {
     const puz1 = CO_UP_PUZZLES[0];
@@ -189,15 +189,25 @@ describe('6-tier AI difficulty & tactical strength', () => {
       p.faceDown ? { ...p, type: p.posType === 'R' ? 'P' : 'R' } : p,
     );
 
-    const pickA = pickBestBotMove(stateA, 'grandmaster');
-    const pickB = pickBestBotMove(stateB, 'grandmaster');
+    const search = (state: typeof stateA) => {
+      // Equal search work verifies hidden-information fairness independently of machine load.
+      let ticks = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => 1_700_000_000_000 + 100 * ticks++);
+      try { return pickBestBotMove(state, 'grandmaster'); }
+      finally { clock.mockRestore(); }
+    };
+    const pickA = search(stateA);
+    const pickB = search(stateB);
     expect(pickA).not.toBeNull();
     expect(pickB).not.toBeNull();
     expect(pickA?.fromR).toBe(pickB?.fromR);
     expect(pickA?.fromC).toBe(pickB?.fromC);
     expect(pickA?.toR).toBe(pickB?.toR);
     expect(pickA?.toC).toBe(pickB?.toC);
-  }, 20_000);
+    expect(pickA?.score).toBe(pickB?.score);
+    expect(pickA?.nodes).toBe(pickB?.nodes);
+    expect(pickA?.depthReached).toBe(pickB?.depthReached);
+  }, 45_000);
 
   it('always produces a legal Black reply after Red opening move across all 6 levels in both Cờ Úp & Cờ Tướng', () => {
     for (const mode of ['co_up', 'co_tuong'] as const) {

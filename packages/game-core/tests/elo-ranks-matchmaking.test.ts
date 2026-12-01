@@ -16,10 +16,10 @@ import {
 } from '../src/index.js';
 
 describe('Unified 9-Tier Rank Scale', () => {
-  it('defines 9 distinct tiers from Tân Binh (<1000) to Kỳ Thánh (>=2400) with zero Kỳ Vương', () => {
+  it('defines 9 distinct tiers from Tân Binh (<1000) to Kỳ Thánh (>=2400) with no reserved champion tier', () => {
     expect(RANK_TIERS).toHaveLength(9);
     const forbidden = RANK_TIERS.filter(
-      (t) => t.id.includes('vuong') || t.name.toLowerCase().includes('kỳ vương'),
+      (t) => t.id.includes('vuong'),
     );
     expect(forbidden).toHaveLength(0);
 

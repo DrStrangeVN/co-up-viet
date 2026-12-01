@@ -546,12 +546,14 @@ export function visiblePositionHash(pieces: readonly Piece[], turn: Side): strin
   return `${turn}|${cells.join(',')}`;
 }
 
-export function materialDead(pieces: readonly Piece[]): boolean {
+export function materialDead(pieces: readonly Piece[], gameMode: GameMode = 'co_up'): boolean {
   for (const p of pieces) {
     if (p.captured) continue;
     if (p.faceDown) return false;
     const t = p.type;
     if (t === 'R' || t === 'C' || t === 'H' || t === 'P') return false;
+    // Revealed Advisors and Elephants may attack across the board in Cờ Úp.
+    if (gameMode === 'co_up' && (t === 'A' || t === 'E')) return false;
   }
   return true;
 }
@@ -729,7 +731,7 @@ export function previewMoveOutcomeWarning(
     }
   }
 
-  if (materialDead(sim)) {
+  if (materialDead(sim, gameMode)) {
     return 'Đi nước này xong, cả hai bên chỉ còn Tướng, Sĩ, Tượng — không bên nào còn đủ sức chiếu bí nên ván sẽ HÒA. Bạn có thể chọn nước khác để chơi tiếp.';
   }
 
@@ -885,7 +887,7 @@ export function applyMove(
       over = true;
       winner = null;
       winReason = `Hòa theo luật 60 nước: ${NO_CAP_LIMIT} lượt đi liên tiếp không có quân nào bị ăn.`;
-    } else if (materialDead(nextPieces)) {
+    } else if (materialDead(nextPieces, gameMode)) {
       over = true;
       winner = null;
       winReason = 'Hòa: hai bên không còn quân đủ sức chiếu bí — chỉ còn Tướng, Sĩ, Tượng.';
