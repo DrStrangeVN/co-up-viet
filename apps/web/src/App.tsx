@@ -832,7 +832,9 @@ export const App: React.FC = () => {
           if (solvedNow) {
             setPuzzleSolvedThisRun(true);
             setPuzzleBanner(
-              `Chính xác! Đã phá giải "${activePuzzle.title}" (+${activePuzzle.rewardCoins} Xu). Bấm "Thế tiếp theo" để chơi tiếp.`,
+              isExpected
+                ? `Nước giải tối ưu! Đã phá giải "${activePuzzle.title}" (+${activePuzzle.rewardCoins} Xu). Bấm "Thế tiếp theo" để chơi tiếp.`
+                : `Đã giải thành công "${activePuzzle.title}"! (+${activePuzzle.rewardCoins} Xu · biến thắng hợp lệ, bấm Gợi ý để xem đường tối ưu).`,
             );
             if (!solvedPuzzles.includes(activePuzzle.id)) {
               const next = [...solvedPuzzles, activePuzzle.id];
@@ -956,6 +958,36 @@ export const App: React.FC = () => {
     }
 
     const tapped = liveGame.pieces.find((p) => !p.captured && p.row === r && p.col === c) ?? null;
+
+    if (hintMove && hintMove.toR === r && hintMove.toC === c) {
+      const hintPiece = liveGame.pieces.find(
+        (p) =>
+          !p.captured &&
+          p.row === hintMove.fromR &&
+          p.col === hintMove.fromC &&
+          p.side === liveGame.turn,
+      );
+      if (hintPiece) {
+        const hintLegal = legalMovesForPiece(hintPiece, liveGame.pieces).find(
+          (m) => m.r === r && m.c === c,
+        );
+        if (hintLegal) {
+          const warnText = previewMoveOutcomeWarning(liveGame, hintPiece.id, hintLegal);
+          if (warnText) {
+            setPendingDrawMove({
+              fromR: hintPiece.row,
+              fromC: hintPiece.col,
+              toR: r,
+              toC: c,
+              reasonText: warnText,
+            });
+            return;
+          }
+          executeMove(hintPiece.row, hintPiece.col, r, c);
+          return;
+        }
+      }
+    }
 
     if (selectedId !== null) {
       const targetMove = legalMoves.find((m) => m.r === r && m.c === c);
@@ -1490,7 +1522,13 @@ export const App: React.FC = () => {
               key={item.id}
               type="button"
               className={`rail-btn${navTab === item.id ? ' active' : ''}`}
-              onClick={() => setNavTab(item.id)}
+              onClick={() => {
+                if (item.id === 'play' && playMode === 'puzzle') {
+                  startNewLocalGame('bot');
+                  return;
+                }
+                setNavTab(item.id);
+              }}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -2270,6 +2308,8 @@ export const App: React.FC = () => {
             onToggleViSub={setShowViSub}
             onToggleEvalBar={setShowEvalBar}
             onToggleMuted={setMuted}
+            onEquipBoardSkin={(id) => void handleEquipItem('boardSkin', id)}
+            onOpenVault={() => setNavTab('vault')}
           />
         )}
       </main>
@@ -2281,7 +2321,13 @@ export const App: React.FC = () => {
             key={item.id}
             type="button"
             className={`mb-btn${navTab === item.id ? ' active' : ''}`}
-            onClick={() => setNavTab(item.id)}
+            onClick={() => {
+              if (item.id === 'play' && playMode === 'puzzle') {
+                startNewLocalGame('bot');
+                return;
+              }
+              setNavTab(item.id);
+            }}
           >
             {item.icon}
             <span>{item.label}</span>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getRankTier, type PlayerProfile, type WalletState } from '@co-up/game-core';
+import { SHOP_CATALOG, getRankTier, type PlayerProfile, type WalletState } from '@co-up/game-core';
 import { AvatarWithFrame, RankBadge } from './RankBadge.js';
 
 interface ProfileViewProps {
@@ -23,6 +23,8 @@ interface ProfileViewProps {
   onToggleViSub: (v: boolean) => void;
   onToggleEvalBar: (v: boolean) => void;
   onToggleMuted: (v: boolean) => void;
+  onEquipBoardSkin: (itemId: string) => void;
+  onOpenVault: () => void;
 }
 
 const GLASS_PRESETS = [
@@ -53,6 +55,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onToggleViSub,
   onToggleEvalBar,
   onToggleMuted,
+  onEquipBoardSkin,
+  onOpenVault,
 }) => {
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [urlDraft, setUrlDraft] = useState(serverUrl);
@@ -65,6 +69,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const rank = getRankTier(profile.elo);
   const totalGames = profile.wins + profile.draws + profile.losses;
   const winRate = totalGames > 0 ? Math.round((profile.wins / totalGames) * 100) : 0;
+
+  const boardSkins = SHOP_CATALOG.filter((i) => i.slot === 'boardSkin');
 
   return (
     <div className="page-section grid-2">
@@ -205,6 +211,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             ))}
           </div>
         </div>
+
+        <label className="field-label">
+          Mặt bàn cờ
+          <select
+            className="glass-input input-box"
+            value={wallet.equipped.boardSkin}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (wallet.owned.includes(id)) {
+                onEquipBoardSkin(id);
+              } else {
+                onOpenVault();
+              }
+            }}
+          >
+            {boardSkins.map((s) => {
+              const owned = wallet.owned.includes(s.id);
+              const priceLabel = s.priceVnd
+                ? `${s.priceVnd.toLocaleString('vi-VN')}đ`
+                : `${s.price} ${s.currency === 'gems' ? 'Ngọc' : 'Xu'}`;
+              return (
+                <option key={s.id} value={s.id}>
+                  {s.name} {owned ? '(Đã sở hữu)' : `(${priceLabel} · Mở Kho quà)`}
+                </option>
+              );
+            })}
+          </select>
+        </label>
 
         <label className="field-label">
           Góc nhìn bàn cờ
