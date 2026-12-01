@@ -167,9 +167,12 @@ async function run() {
   const chest = await jsonReq('/api/wallet/chest', 'POST', { playerId: p1Id });
   assert.ok(chest.reward && chest.reward.label);
 
-  console.log('9. Testing Tournaments (list, join, find match)...');
+  console.log('9. Testing Tournaments (list Swiss 12:00/19:00/21:00, join, find match)...');
   const tours = await jsonReq(`/api/tournaments?playerId=${p1Id}`);
   assert.ok(tours.tournaments.length >= 3);
+  assert.ok(tours.tournaments.some((t) => t.format.includes('12:00')));
+  assert.ok(tours.tournaments.some((t) => t.format.includes('19:00')));
+  assert.ok(tours.tournaments.some((t) => t.format.includes('21:00')));
   const tourId = tours.tournaments[0].id;
   const joined = await jsonReq(`/api/tournaments/${tourId}/join`, 'POST', {
     playerId: p1Id,
@@ -183,6 +186,34 @@ async function run() {
     elo: redEntry.elo,
   });
   assert.match(tMatch.roomCode, /^[A-Z0-9]{6}$/);
+
+  console.log('10. Testing invalid room lookup (A7K9P2 returns 404)...');
+  const badRoomRes = await fetch(`${BASE_HTTP}/api/rooms/A7K9P2`);
+  assert.equal(badRoomRes.status, 404);
+
+  console.log('11. Testing Account Login/PIN verify & Pro/Ad-Free activation...');
+  const acctName = `tester_${Date.now().toString(36)}`;
+  const loginRes = await jsonReq('/api/auth/login', 'POST', {
+    username: acctName,
+    pin: '1234',
+    currentPlayerId: p1Id,
+    name: 'Kỳ Thủ Đỏ',
+    avatarColor: '#2f66c2',
+  });
+  assert.equal(loginRes.accountName, acctName);
+  const badPinRes = await fetch(`${BASE_HTTP}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: acctName, pin: '9999' }),
+  });
+  assert.equal(badPinRes.status, 401);
+  const proRes = await jsonReq('/api/wallet/activate-plan', 'POST', {
+    playerId: p1Id,
+    plan: 'pro-yearly',
+  });
+  assert.equal(proRes.wallet.proPlan, 'yearly');
+  assert.equal(proRes.wallet.adFree, true);
+  assert.ok(proRes.wallet.owned.includes('gold-dragon'));
 
   redWs.close();
   blackWs.close();

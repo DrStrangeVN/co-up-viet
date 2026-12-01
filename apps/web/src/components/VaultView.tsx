@@ -2,12 +2,13 @@ import React, { useState } from 'react';
 import {
   CHEST_COST_COINS,
   DAILY_STREAK_REWARDS,
+  PRO_PLANS,
   SHOP_CATALOG,
   type ChestReward,
   type CosmeticSlot,
-  type ShopItem,
   type WalletState,
 } from '@co-up/game-core';
+import { IconCrown, IconVault, MascotEmblem } from './Icons.js';
 
 interface VaultViewProps {
   wallet: WalletState;
@@ -18,13 +19,14 @@ interface VaultViewProps {
   onOpenChest: () => void;
   onBuyItem: (itemId: string) => void;
   onEquipItem: (slot: CosmeticSlot, itemId: string) => void;
+  onActivatePlan: (planId: 'pro-monthly' | 'pro-yearly' | 'ad-free') => void;
 }
 
 const SLOT_TABS: Array<{ id: CosmeticSlot; label: string }> = [
-  { id: 'boardSkin', label: 'Mặt Bàn' },
-  { id: 'pieceSkin', label: 'Bộ Quân 3D' },
-  { id: 'avatarFrame', label: 'Khung Avatar' },
-  { id: 'captureEffect', label: 'Hiệu Ứng' },
+  { id: 'boardSkin', label: 'Bàn cờ' },
+  { id: 'pieceSkin', label: 'Quân cờ' },
+  { id: 'avatarFrame', label: 'Huy hiệu linh vật' },
+  { id: 'captureEffect', label: 'Hiệu ứng' },
 ];
 
 export const VaultView: React.FC<VaultViewProps> = ({
@@ -36,202 +38,300 @@ export const VaultView: React.FC<VaultViewProps> = ({
   onOpenChest,
   onBuyItem,
   onEquipItem,
+  onActivatePlan,
 }) => {
   const [slotTab, setSlotTab] = useState<CosmeticSlot>('boardSkin');
-
-  const itemsInSlot = SHOP_CATALOG.filter((i) => i.slot === slotTab);
+  const slotItems = SHOP_CATALOG.filter((i) => i.slot === slotTab);
 
   return (
     <div className="page-section stack-gap">
-      {/* Wallet Hero */}
-      <section className="card vault-hero">
-        <div>
-          <h2 style={{ margin: 0 }}>Kho Quà Tặng & Trang Bị</h2>
-          <p className="hint-note" style={{ marginTop: 4 }}>
-            Đấu thắng, giải Cờ Thế và điểm danh hằng ngày để mở khóa bàn cờ, quân ngà 3D và hiệu ứng.
-          </p>
+      {/* 3-Col Bento KPI Summary (Apple Liquid Glass standard) */}
+      <div className="bento-kpis">
+        <div className="glass-bento kpi-card">
+          <div className="kpi-head">
+            <span>Xu Vàng</span>
+            <span className="dot" style={{ background: 'var(--amber)' }} />
+          </div>
+          <strong className="kpi-val">{wallet.coins.toLocaleString('vi-VN')}</strong>
+          <div className="kpi-foot">
+            <span>Thưởng thắng trận, nhiệm vụ & điểm danh</span>
+          </div>
         </div>
-        <div className="wallet-pills">
-          <span className="currency-chip coin big">🪙 {wallet.coins.toLocaleString('vi-VN')} Xu</span>
-          <span className="currency-chip gem big">💎 {wallet.gems.toLocaleString('vi-VN')} Ngọc</span>
+
+        <div className="glass-bento kpi-card">
+          <div className="kpi-head">
+            <span>Ngọc Bích</span>
+            <span className="dot" style={{ background: 'var(--primary)' }} />
+          </div>
+          <strong className="kpi-val">{wallet.gems.toLocaleString('vi-VN')}</strong>
+          <div className="kpi-foot">
+            <span>Mở vật phẩm Luxury & Cao cấp nhất</span>
+          </div>
+        </div>
+
+        <div className="glass-bento kpi-card">
+          <div className="kpi-head">
+            <span>Hội viên & Quảng cáo</span>
+            <span
+              className="dot"
+              style={{ background: wallet.adFree ? 'var(--green)' : 'var(--muted)' }}
+            />
+          </div>
+          <strong className="kpi-val">
+            {wallet.proPlan === 'yearly'
+              ? 'Pro Năm'
+              : wallet.proPlan === 'monthly'
+                ? 'Pro Tháng'
+                : wallet.adFree
+                  ? 'Đã gỡ QC'
+                  : 'Miễn phí'}
+          </strong>
+          <div className="kpi-foot">
+            <span>
+              {wallet.accountName
+                ? `Đồng bộ tài khoản @${wallet.accountName}`
+                : 'Đăng nhập trong Hồ sơ để lưu vĩnh viễn'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Gói Pro & Gỡ Quảng Cáo theo đúng bảng giá PRD */}
+      <section className="glass-bento card-pad">
+        <div className="section-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <IconCrown size={18} />
+            <h3>Gói Hội Viên Pro & Gỡ Quảng Cáo</h3>
+          </div>
+          <span className="glass-dot-tag">
+            <span
+              className="dot"
+              style={{ background: wallet.adFree ? 'var(--green)' : 'var(--amber)' }}
+            />
+            {wallet.proPlan && wallet.proPlan !== 'none'
+              ? `Đang dùng ${wallet.proPlan === 'yearly' ? 'Pro Năm' : 'Pro Tháng'}`
+              : wallet.adFree
+                ? 'Đã gỡ quảng cáo trọn đời'
+                : 'Chọn gói nâng cấp'}
+          </span>
+        </div>
+
+        <div className="shop-grid">
+          {PRO_PLANS.map((plan) => {
+            const isActive =
+              (plan.id === 'pro-monthly' && wallet.proPlan === 'monthly') ||
+              (plan.id === 'pro-yearly' && wallet.proPlan === 'yearly') ||
+              (plan.id === 'ad-free' && wallet.adFree && wallet.proPlan === 'none');
+            return (
+              <div key={plan.id} className={`shop-card${isActive ? ' equipped' : ''}`}>
+                <div className="section-head" style={{ marginBottom: 4 }}>
+                  <strong>{plan.name}</strong>
+                  <span className="glass-dot-tag">
+                    <span
+                      className="dot"
+                      style={{ background: isActive ? 'var(--green)' : 'var(--primary)' }}
+                    />
+                    {plan.badge}
+                  </span>
+                </div>
+                <strong style={{ fontSize: 16 }}>{plan.priceLabel}</strong>
+                <ul className="perk-list">
+                  {plan.perks.map((pk) => (
+                    <li key={pk}>{pk}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  className={isActive ? 'glass-btn' : 'glass-cta'}
+                  disabled={Boolean(isActive)}
+                  onClick={() => onActivatePlan(plan.id)}
+                >
+                  {isActive ? 'Đang kích hoạt' : `Kích hoạt (${plan.priceLabel})`}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
 
-      {/* 7-Day Check-in + Mystery Chest */}
+      {/* Check-in + Mystery Chest */}
       <div className="grid-2">
-        <section className="card">
+        <section className="glass-bento card-pad">
           <div className="section-head">
-            <h3>Điểm Danh 7 Ngày (Chuỗi: {wallet.checkinStreak}/7)</h3>
+            <h3>Điểm Danh 7 Ngày (Chuỗi {wallet.checkinStreak} ngày)</h3>
             <button
               type="button"
-              className="btn primary slim"
+              className={wallet.checkedInToday ? 'glass-btn slim' : 'glass-cta slim'}
               disabled={wallet.checkedInToday}
               onClick={onCheckin}
             >
-              {wallet.checkedInToday ? 'Đã nhận hôm nay' : 'Điểm danh nhận quà'}
+              {wallet.checkedInToday ? 'Đã nhận hôm nay' : 'Nhận hôm nay'}
             </button>
           </div>
           <div className="streak-grid">
             {DAILY_STREAK_REWARDS.map((d) => {
-              const collected = d.day <= wallet.checkinStreak;
+              const collected = d.day <= (wallet.checkinStreak % 7 || (wallet.checkinStreak > 0 ? 7 : 0));
               const isNext = !wallet.checkedInToday && d.day === (wallet.checkinStreak % 7) + 1;
               return (
                 <div
                   key={d.day}
                   className={`streak-cell${collected ? ' done' : ''}${isNext ? ' next' : ''}`}
                 >
-                  <span className="st-day">{d.label}</span>
-                  <span className="st-val">🪙{d.coins}</span>
-                  <span className="st-gem">💎{d.gems}</span>
+                  <span className="st-day">N{d.day}</span>
+                  <span className="st-val">{d.coins} Xu</span>
+                  <span className="st-gem">{d.gems} Ngọc</span>
                 </div>
               );
             })}
           </div>
         </section>
 
-        <section className="card chest-card">
-          <div className="chest-visual">🎁</div>
-          <div style={{ flex: 1 }}>
-            <h3 style={{ margin: '0 0 4px' }}>Rương Kỳ Thủ Huyền Bí</h3>
-            <p className="hint-note" style={{ margin: '0 0 10px' }}>
-              Cơ hội 38% mở trúng trang bị Hiếm/Truyền thuyết chưa sở hữu, hoặc 160–360 Xu / 6–15 Ngọc!
-            </p>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={wallet.coins < CHEST_COST_COINS}
-              onClick={onOpenChest}
-            >
-              Mở Rương ({CHEST_COST_COINS} Xu)
-            </button>
+        <section className="glass-bento card-pad chest-card">
+          <div className="chest-icon-wrap">
+            <IconVault size={30} />
+          </div>
+          <h3 style={{ margin: '4px 0 4px' }}>Rương Kỳ Thủ Bí Ẩn</h3>
+          <p className="hint-note" style={{ margin: '0 0 12px' }}>
+            Tỉ lệ mở trúng Bàn cờ, Quân cờ Luxury, Linh vật, Ngọc hoặc Xu.
+          </p>
+          <button
+            type="button"
+            className="glass-cta"
+            disabled={wallet.coins < CHEST_COST_COINS}
+            onClick={onOpenChest}
+          >
+            Mở rương ({CHEST_COST_COINS} Xu)
+          </button>
+        </section>
+      </div>
+
+      {/* Quests + Shop */}
+      <div className="bento-main">
+        <section className="glass-bento card-pad">
+          <div className="section-head">
+            <h3>Cửa Hàng Cờ Úp (Chuẩn giá PRD & Quy đổi Xu)</h3>
+            <div className="seg-bar compact">
+              {SLOT_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`seg-btn${slotTab === t.id ? ' active' : ''}`}
+                  onClick={() => setSlotTab(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="shop-grid">
+            {slotItems.map((item) => {
+              const owned = wallet.owned.includes(item.id);
+              const equipped = wallet.equipped[item.slot] === item.id;
+              return (
+                <div key={item.id} className={`shop-card${equipped ? ' equipped' : ''}`}>
+                  <div className="swatch-row">
+                    {item.slot === 'avatarFrame' && item.id !== 'none' ? (
+                      <span className="mascot-preview">
+                        <MascotEmblem frame={item.id as WalletState['equipped']['avatarFrame']} size={18} />
+                      </span>
+                    ) : (
+                      item.swatches.map((hex) => (
+                        <span
+                          key={hex}
+                          className="swatch-preview"
+                          style={{ background: hex }}
+                        />
+                      ))
+                    )}
+                    <span className="glass-dot-tag" style={{ marginLeft: 'auto' }}>
+                      {item.tierLabel ?? item.rarity}
+                    </span>
+                  </div>
+                  <strong>{item.name}</strong>
+                  <p className="hint-note" style={{ margin: '2px 0 8px' }}>
+                    {item.description}
+                  </p>
+                  {equipped ? (
+                    <button type="button" className="glass-btn" disabled>
+                      Đang trang bị
+                    </button>
+                  ) : owned ? (
+                    <button
+                      type="button"
+                      className="glass-cta"
+                      onClick={() => onEquipItem(item.slot, item.id)}
+                    >
+                      Trang bị
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="glass-btn"
+                      onClick={() => onBuyItem(item.id)}
+                    >
+                      Mở khóa · {item.price} {item.currency === 'coins' ? 'Xu' : 'Ngọc'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="glass-bento card-pad">
+          <div className="section-head">
+            <h3>Nhiệm Vụ Hằng Ngày</h3>
+          </div>
+          <div className="quest-list">
+            {wallet.quests.map((q) => {
+              const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
+              const ready = !q.claimed && q.progress >= q.target;
+              return (
+                <div key={q.id} className="quest-row">
+                  <div style={{ flex: 1 }}>
+                    <div className="quest-title">
+                      <strong>{q.title}</strong>
+                      <span className="hint-note">
+                        {q.progress}/{q.target}
+                      </span>
+                    </div>
+                    <p className="hint-note" style={{ margin: '2px 0 6px' }}>
+                      {q.description}
+                    </p>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <div className="quest-action">
+                    <span className="hint-note">
+                      +{q.rewardCoins} Xu · +{q.rewardGems} Ngọc
+                    </span>
+                    <button
+                      type="button"
+                      className={ready ? 'glass-cta slim' : 'glass-btn slim'}
+                      disabled={!ready}
+                      onClick={() => onClaimQuest(q.id)}
+                    >
+                      {q.claimed ? 'Đã nhận' : ready ? 'Nhận' : 'Đang làm'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>
 
-      {/* Daily Quests */}
-      <section className="card">
-        <h3>Nhiệm Vụ Hằng Ngày</h3>
-        <div className="quest-list">
-          {wallet.quests.map((q) => {
-            const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
-            const ready = q.progress >= q.target && !q.claimed;
-            return (
-              <div key={q.id} className="quest-row">
-                <div style={{ flex: 1 }}>
-                  <div className="quest-title">
-                    <strong>{q.title}</strong>
-                    <span className="hint-note">
-                      {q.progress}/{q.target}
-                    </span>
-                  </div>
-                  <p className="hint-note" style={{ margin: '2px 0 6px' }}>
-                    {q.description}
-                  </p>
-                  <div className="progress-track">
-                    <div className="progress-fill" style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-                <div className="quest-action">
-                  <span className="hint-note">
-                    🪙{q.rewardCoins} · 💎{q.rewardGems}
-                  </span>
-                  <button
-                    type="button"
-                    className={`btn slim${ready ? ' primary' : ''}`}
-                    disabled={!ready}
-                    onClick={() => onClaimQuest(q.id)}
-                  >
-                    {q.claimed ? 'Đã nhận' : ready ? 'Nhận thưởng' : 'Đang làm'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Cosmetics Shop */}
-      <section className="card">
-        <div className="section-head">
-          <h3>Cửa Hàng & Tủ Đồ Trang Bị</h3>
-          <div className="seg-bar compact">
-            {SLOT_TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`seg-btn${slotTab === t.id ? ' active' : ''}`}
-                onClick={() => setSlotTab(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="shop-grid">
-          {itemsInSlot.map((item: ShopItem) => {
-            const owned = wallet.owned.includes(item.id);
-            const equipped = wallet.equipped[item.slot] === item.id;
-            const canAfford =
-              item.currency === 'coins' ? wallet.coins >= item.price : wallet.gems >= item.price;
-
-            return (
-              <div key={item.id} className={`shop-card${equipped ? ' equipped' : ''}`}>
-                <div className="swatch-row">
-                  <div
-                    className="swatch-preview"
-                    style={{
-                      background: `linear-gradient(135deg, ${item.swatches[0]}, ${item.swatches[1]})`,
-                      borderColor: item.swatches[2],
-                    }}
-                  >
-                    <span style={{ color: item.swatches[2] }}>帥</span>
-                  </div>
-                  <div>
-                    <span className={`rarity-tag r-${item.rarity}`}>{item.rarity}</span>
-                    <strong style={{ display: 'block', marginTop: 2 }}>{item.name}</strong>
-                  </div>
-                </div>
-                <p className="hint-note" style={{ margin: '6px 0 10px' }}>
-                  {item.description}
-                </p>
-
-                {equipped ? (
-                  <button type="button" className="btn" disabled>
-                    ✓ Đang trang bị
-                  </button>
-                ) : owned ? (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => onEquipItem(item.slot, item.id)}
-                  >
-                    Trang bị ngay
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={!canAfford}
-                    onClick={() => onBuyItem(item.id)}
-                  >
-                    Mua ({item.price} {item.currency === 'coins' ? 'Xu 🪙' : 'Ngọc 💎'})
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
       {lastChestReward && (
         <div className="modal-backdrop" onClick={onDismissChestReward}>
-          <div className="modal-card" style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: '3rem' }}>✨🎁✨</div>
-            <h2 style={{ margin: '8px 0' }}>Mở Rương Thành Công!</h2>
-            <p style={{ fontWeight: 700, color: 'var(--red)' }}>{lastChestReward.label}</p>
-            <button type="button" className="btn primary" onClick={onDismissChestReward}>
-              Tuyệt vời!
+          <div className="glass-modal modal-card" style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 8px' }}>Mở Rương Thành Công</h3>
+            <p className="hint-note" style={{ fontSize: 14, marginBottom: 14 }}>
+              {lastChestReward.label}
+            </p>
+            <button type="button" className="glass-cta" onClick={onDismissChestReward}>
+              Nhận quà
             </button>
           </div>
         </div>

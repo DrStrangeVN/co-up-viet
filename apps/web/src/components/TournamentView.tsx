@@ -9,7 +9,7 @@ import {
   type Side,
   type TournamentInfo,
 } from '@co-up/game-core';
-import { AvatarWithFrame, RankBadge } from './RankBadge.js';
+import { RankBadge } from './RankBadge.js';
 
 interface TournamentViewProps {
   profile: PlayerProfile;
@@ -26,13 +26,12 @@ interface TournamentViewProps {
     playedAt: number;
   }>;
   solvedPuzzles: string[];
+  serverStatus: 'unknown' | 'online' | 'offline';
   onRefresh: () => void;
   onJoinTournament: (id: string) => void;
   onPlayTournament: (id: string) => void;
   onStartPuzzle: (puz: PuzzleDef) => void;
 }
-
-type CompeteSubTab = 'tournaments' | 'leaderboard' | 'puzzles';
 
 export const TournamentView: React.FC<TournamentViewProps> = ({
   profile,
@@ -40,16 +39,18 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   leaderboard,
   recentMatches,
   solvedPuzzles,
+  serverStatus,
   onRefresh,
   onJoinTournament,
   onPlayTournament,
   onStartPuzzle,
 }) => {
-  const [subTab, setSubTab] = useState<CompeteSubTab>('tournaments');
-  const [expandedId, setExpandedId] = useState<string | null>(tournaments[0]?.id ?? null);
+  const [subTab, setSubTab] = useState<'tournaments' | 'leaderboard' | 'puzzles'>('tournaments');
+  const [expandedId, setExpandedId] = useState<string | null>('swiss-1900');
 
   const top3 = leaderboard.slice(0, 3);
   const myIndex = leaderboard.findIndex((e) => e.id === profile.id);
+  const hasRealGames = leaderboard.some((e) => e.wins + e.draws + e.losses > 0);
 
   return (
     <div className="page-section">
@@ -59,14 +60,14 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           className={`seg-btn${subTab === 'tournaments' ? ' active' : ''}`}
           onClick={() => setSubTab('tournaments')}
         >
-          Giải Đấu ({tournaments.length})
+          Giải Swiss (12:00 · 19:00 · 21:00)
         </button>
         <button
           type="button"
           className={`seg-btn${subTab === 'leaderboard' ? ' active' : ''}`}
           onClick={() => setSubTab('leaderboard')}
         >
-          Xếp Hạng Elo
+          Bảng Xếp Hạng
         </button>
         <button
           type="button"
@@ -79,113 +80,121 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
 
       {subTab === 'tournaments' && (
         <div className="stack-gap">
-          <div className="section-head">
-            <div>
-              <h2>Đấu Trường & Giải Đấu Cờ Úp</h2>
-              <p className="hint-note">
-                Thắng nhận +2 điểm (chuỗi 2+ thắng nhận +4 điểm) · Thưởng Xu & Ngọc trực tiếp trên Cloudflare.
-              </p>
+          <div className="glass-bento strip-row">
+            <div className="strip-item">
+              <span className="dot" style={{ background: 'var(--green)' }} />
+              <span>Lịch Swiss hằng ngày: 12:00 Trưa · 19:00 Tối · 21:00 Cao Thủ</span>
             </div>
-            <button type="button" className="btn slim" onClick={onRefresh}>
+            <button type="button" className="glass-btn slim" onClick={onRefresh}>
               Làm mới
             </button>
           </div>
 
           {tournaments.length === 0 ? (
-            <div className="card">
-              <p className="hint-note">Đang tải danh sách giải đấu từ máy chủ Cloudflare…</p>
+            <div className="glass-bento empty-state">
+              <p className="hint-note">
+                {serverStatus === 'offline'
+                  ? 'Chế độ ngoại tuyến — kết nối Cloudflare trong Hồ sơ để tải lịch giải Swiss.'
+                  : 'Chưa có giải đấu đang mở lúc này. Hãy bấm Làm mới sau ít phút.'}
+              </p>
             </div>
           ) : (
             <div className="tour-grid">
-              {tournaments.map((t) => {
-                const isExpanded = expandedId === t.id;
-                return (
-                  <article key={t.id} className="card tour-card">
-                    <div className="tour-top">
-                      <div>
-                        <span className="tour-format">{t.format}</span>
-                        <h3>{t.name}</h3>
-                        <p className="hint-note">{t.subtitle}</p>
-                      </div>
-                      <div className="prize-box">
-                        <span className="currency-chip coin">🪙 {t.prizeCoins}</span>
-                        <span className="currency-chip gem">💎 {t.prizeGems}</span>
-                      </div>
-                    </div>
-
-                    <div className="tour-meta">
-                      <span>⏱ {TIME_CONTROLS[t.timeControl]?.label}</span>
-                      <span>👥 {t.participantsCount} kỳ thủ</span>
-                      <span>
-                        {t.revealMode === 'capturer' ? '🕵️ Ẩn quân giải đấu' : '🔓 Lật quân ăn'}
+              {tournaments.map((t) => (
+                <article key={t.id} className="glass-bento tour-card">
+                  <div className="tour-top">
+                    <span className="glass-dot-tag">
+                      <span className="dot" style={{ background: 'var(--green)' }} />
+                      {t.format}
+                    </span>
+                    <div className="prize-box">
+                      <span className="glass-dot-tag">
+                        <span className="dot" style={{ background: 'var(--amber)' }} />
+                        {t.prizeCoins} Xu
+                      </span>
+                      <span className="glass-dot-tag">
+                        <span className="dot" style={{ background: 'var(--primary)' }} />
+                        {t.prizeGems} Ngọc
                       </span>
                     </div>
-
-                    <div className="btn-row">
-                      {!t.joined ? (
-                        <button
-                          type="button"
-                          className="btn primary"
-                          onClick={() => onJoinTournament(t.id)}
-                        >
-                          Đăng ký tham gia
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn primary"
-                          onClick={() => onPlayTournament(t.id)}
-                        >
-                          Đấu trận giải ngay
-                        </button>
-                      )}
+                  </div>
+                  <h3>{t.name}</h3>
+                  <p className="hint-note">{t.subtitle}</p>
+                  <div className="tour-meta">
+                    <span>{TIME_CONTROLS[t.timeControl]?.label ?? t.timeControl}</span>
+                    <span>{t.participantsCount} kỳ thủ đã ghi danh</span>
+                  </div>
+                  <div className="btn-row">
+                    {!t.joined ? (
                       <button
                         type="button"
-                        className="btn"
-                        onClick={() => setExpandedId(isExpanded ? null : t.id)}
+                        className="glass-cta"
+                        onClick={() => onJoinTournament(t.id)}
                       >
-                        {isExpanded ? 'Thu gọn BXH' : `Xem BXH (${t.standings.length})`}
+                        Ghi danh miễn phí
                       </button>
-                    </div>
-
-                    {isExpanded && (
-                      <div className="tour-standings">
-                        {t.standings.length === 0 ? (
-                          <p className="hint-note">Chưa có trận nào được ghi nhận — hãy là người đầu tiên!</p>
-                        ) : (
-                          <table className="table">
-                            <thead>
-                              <tr>
-                                <th>#</th>
-                                <th>Kỳ thủ</th>
-                                <th>Điểm</th>
-                                <th>T/H/B</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {t.standings.map((s, idx) => (
-                                <tr key={s.playerId}>
-                                  <td>{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}</td>
-                                  <td>
-                                    <strong>{s.playerName}</strong>{' '}
-                                    {s.streak >= 2 && <span className="streak-tag">🔥{s.streak}</span>}
-                                  </td>
-                                  <td>
-                                    <b>{s.points}</b>
-                                  </td>
-                                  <td>
-                                    {s.wins}/{s.draws}/{s.losses}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        )}
-                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="glass-cta"
+                        onClick={() => onPlayTournament(t.id)}
+                      >
+                        Ghép bàn Swiss ngay
+                      </button>
                     )}
-                  </article>
-                );
-              })}
+                    <button
+                      type="button"
+                      className="glass-btn"
+                      onClick={() => setExpandedId(expandedId === t.id ? null : t.id)}
+                    >
+                      {expandedId === t.id ? 'Ẩn bảng điểm' : 'Bảng điểm'}
+                    </button>
+                  </div>
+
+                  {expandedId === t.id && (
+                    <div className="tour-standings">
+                      {t.standings.length === 0 ? (
+                        <p className="hint-note">
+                          Chưa có trận nào hoàn thành trong khung giờ này.
+                        </p>
+                      ) : (
+                        <table className="table">
+                          <thead>
+                            <tr>
+                              <th>#</th>
+                              <th>Kỳ thủ</th>
+                              <th>Điểm</th>
+                              <th>T/H/B</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {t.standings.slice(0, 8).map((s, idx) => (
+                              <tr key={s.playerId}>
+                                <td>{idx + 1}</td>
+                                <td>
+                                  {s.playerName}
+                                  {s.streak >= 2 && (
+                                    <span className="glass-dot-tag compact" style={{ marginLeft: 6 }}>
+                                      <span className="dot" style={{ background: 'var(--amber)' }} />
+                                      Chuỗi {s.streak}
+                                    </span>
+                                  )}
+                                </td>
+                                <td>
+                                  <strong>{s.points}</strong>
+                                </td>
+                                <td>
+                                  {s.wins}/{s.draws}/{s.losses}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+                </article>
+              ))}
             </div>
           )}
         </div>
@@ -193,39 +202,56 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
 
       {subTab === 'leaderboard' && (
         <div className="stack-gap">
+          {!hasRealGames && leaderboard.length > 0 && (
+            <div className="glass-bento strip-row">
+              <div className="strip-item">
+                <span className="dot" style={{ background: 'var(--amber)' }} />
+                <span>
+                  Dữ liệu khởi tạo phòng thử — các kỳ thủ chưa phát sinh trận xếp hạng chính thức.
+                </span>
+              </div>
+            </div>
+          )}
+
           {top3.length > 0 && (
-            <div className="podium-row">
+            <div className="bento-kpis">
               {top3.map((entry, idx) => (
-                <div key={entry.id} className={`card podium-card rank-${idx + 1}`}>
-                  <div className="podium-medal">{idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}</div>
-                  <AvatarWithFrame name={entry.name} color={entry.avatarColor} size={42} />
-                  <strong className="podium-name">{entry.name}</strong>
-                  <RankBadge elo={entry.elo} />
-                  <span className="hint-note">
-                    {entry.wins}T · {entry.draws}H · {entry.losses}B
-                  </span>
+                <div key={entry.id} className="glass-bento kpi-card">
+                  <div className="kpi-head">
+                    <span>Hạng {idx + 1}</span>
+                    <RankBadge elo={entry.elo} compact />
+                  </div>
+                  <strong className="kpi-val">{entry.elo} Elo</strong>
+                  <div className="kpi-foot">
+                    <span className="dot" style={{ background: entry.avatarColor || 'var(--primary)' }} />
+                    <span>
+                      {entry.name} · {entry.wins}T/{entry.draws}H/{entry.losses}B
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="grid-2">
-            <section className="card">
+          <div className="bento-main">
+            <section className="glass-bento card-pad">
               <div className="section-head">
-                <h3>Bảng Xếp Hạng Toàn Cầu</h3>
-                <button type="button" className="btn slim" onClick={onRefresh}>
-                  Cập nhật
+                <h3>Bảng Xếp Hạng</h3>
+                <button type="button" className="glass-btn slim" onClick={onRefresh}>
+                  Làm mới
                 </button>
               </div>
               {leaderboard.length === 0 ? (
-                <p className="hint-note">Chưa có dữ liệu xếp hạng.</p>
+                <p className="hint-note">
+                  Chưa có dữ liệu bảng xếp hạng (chế độ ngoại tuyến hoặc máy chủ trống).
+                </p>
               ) : (
                 <table className="table">
                   <thead>
                     <tr>
                       <th>#</th>
                       <th>Kỳ thủ</th>
-                      <th>Danh hiệu</th>
+                      <th>Quân hàm</th>
                       <th>T/H/B</th>
                     </tr>
                   </thead>
@@ -233,11 +259,9 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                     {leaderboard.map((e, idx) => (
                       <tr key={e.id} className={e.id === profile.id ? 'highlight-row' : ''}>
                         <td>{idx + 1}</td>
+                        <td>{e.name}</td>
                         <td>
-                          <strong>{e.name}</strong>
-                        </td>
-                        <td>
-                          <RankBadge elo={e.elo} compact /> <b>{e.elo}</b>
+                          <RankBadge elo={e.elo} />
                         </td>
                         <td>
                           {e.wins}/{e.draws}/{e.losses}
@@ -247,30 +271,40 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                   </tbody>
                 </table>
               )}
+
               {myIndex >= 0 && (
                 <div className="pinned-rank">
-                  Vị trí của bạn: <b>#{myIndex + 1}</b> · <b>{profile.name}</b> ({profile.elo} Elo)
+                  <span>Hạng hiện tại của bạn: #{myIndex + 1}</span>
+                  <strong>{leaderboard[myIndex].elo} Elo</strong>
                 </div>
               )}
             </section>
 
-            <section className="card">
-              <h3>Trận Online Gần Đây</h3>
+            <section className="glass-bento card-pad">
+              <div className="section-head">
+                <h3>Lịch Sử Trận Online</h3>
+              </div>
               {recentMatches.length === 0 ? (
-                <p className="hint-note">Chưa có trận đấu hoàn thành.</p>
+                <p className="hint-note">Chưa có trận đấu online nào được ghi nhận.</p>
               ) : (
                 <div className="room-list">
                   {recentMatches.map((m) => (
                     <div key={m.id} className="room-item">
                       <div>
-                        <strong>
-                          {m.redName} (Đỏ) vs {m.blackName} (Đen)
-                        </strong>
+                        <strong>#{m.roomCode}</strong> · {m.redName} vs {m.blackName}
                         <div className="hint-note">
-                          {m.winner ? `${sideName(m.winner)} thắng` : 'Hòa'} · {m.movesCount} lượt ·{' '}
-                          {m.reason}
+                          {m.winner ? `${sideName(m.winner)} thắng` : 'Hòa'} · {m.movesCount} nước
                         </div>
                       </div>
+                      <span className="glass-dot-tag">
+                        <span
+                          className="dot"
+                          style={{
+                            background: m.winner ? 'var(--green)' : 'var(--muted)',
+                          }}
+                        />
+                        {m.winner ? 'Hoàn thành' : 'Hòa'}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -281,24 +315,45 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
       )}
 
       {subTab === 'puzzles' && (
-        <div className="grid-2">
-          {CO_UP_PUZZLES.map((puz) => {
-            const done = solvedPuzzles.includes(puz.id);
-            return (
-              <section key={puz.id} className="card">
-                <div className="section-head">
-                  <h3 style={{ margin: 0 }}>{puz.title}</h3>
-                  <span className="badge">{done ? '✅ Đã giải (+80 Xu)' : puz.difficulty}</span>
-                </div>
-                <p className="hint-note" style={{ margin: '8px 0 12px' }}>
-                  {puz.description}
-                </p>
-                <button type="button" className="btn primary" onClick={() => onStartPuzzle(puz)}>
-                  {done ? 'Giải lại thế này' : 'Vào giải (+80 Xu)'}
-                </button>
-              </section>
-            );
-          })}
+        <div className="stack-gap">
+          <div className="glass-bento strip-row">
+            <div className="strip-item">
+              <span className="dot" style={{ background: 'var(--primary)' }} />
+              <span>
+                Đã giải {solvedPuzzles.length}/{CO_UP_PUZZLES.length} thế cờ chuẩn Cờ Úp (+80 Xu mỗi thế mới)
+              </span>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            {CO_UP_PUZZLES.map((puz) => {
+              const done = solvedPuzzles.includes(puz.id);
+              return (
+                <section key={puz.id} className="glass-bento card-pad">
+                  <div className="section-head">
+                    <h3>{puz.title}</h3>
+                    <span className="glass-dot-tag">
+                      <span
+                        className="dot"
+                        style={{ background: done ? 'var(--green)' : 'var(--amber)' }}
+                      />
+                      {done ? 'Đã giải (+80 Xu)' : puz.difficulty}
+                    </span>
+                  </div>
+                  <p className="hint-note" style={{ margin: '8px 0 12px' }}>
+                    {puz.description}
+                  </p>
+                  <button
+                    type="button"
+                    className="glass-cta"
+                    onClick={() => onStartPuzzle(puz)}
+                  >
+                    Vào giải thế cờ
+                  </button>
+                </section>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

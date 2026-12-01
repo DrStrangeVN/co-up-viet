@@ -96,6 +96,7 @@ export const Board: React.FC<BoardProps> = memo(
     const wrapRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const lastDrawnKey = useRef<string>('');
+    const lastPointerDownAt = useRef<number>(0);
 
     const dispRow = (r: number) => (flipped ? 9 - r : r);
     const dispCol = (c: number) => (flipped ? 8 - c : c);
@@ -120,7 +121,12 @@ export const Board: React.FC<BoardProps> = memo(
         const targetW = Math.round(w * dpr);
         const targetH = Math.round(h * dpr);
         const cacheKey = `${boardSkin}:${flipped ? 1 : 0}:${targetW}x${targetH}`;
-        if (!force && lastDrawnKey.current === cacheKey && canvas.width === targetW && canvas.height === targetH) {
+        if (
+          !force &&
+          lastDrawnKey.current === cacheKey &&
+          canvas.width === targetW &&
+          canvas.height === targetH
+        ) {
           return;
         }
 
@@ -134,7 +140,6 @@ export const Board: React.FC<BoardProps> = memo(
         const X = (c: number) => 72 + c * 94.5;
         const Y = (r: number) => 80 + (r * 840) / 9;
 
-        // Subtle board grain lines
         ctx.strokeStyle = 'rgba(255,255,255,0.06)';
         ctx.lineWidth = 2;
         for (let y = 20; y < 1000; y += 28) {
@@ -243,6 +248,7 @@ export const Board: React.FC<BoardProps> = memo(
 
     const redInCheck = !game.over && inCheck('red', game.pieces);
     const blackInCheck = !game.over && inCheck('black', game.pieces);
+    const checkSide: Side | null = redInCheck ? 'red' : blackInCheck ? 'black' : null;
 
     const isCheckedGeneral = (p: Piece): boolean => {
       if (p.faceDown || p.type !== 'G') return false;
@@ -366,7 +372,7 @@ export const Board: React.FC<BoardProps> = memo(
                 })}
             </div>
 
-            {/* 90 in-plane hit cells ensure zero parallax tap offset in both 2D and 3D */}
+            {/* 90 in-plane hit cells with zero-latency pointerdown + keyboard accessibility */}
             <div className="hit-layer">
               {hitSquares.map(({ r, c }) => {
                 const isTarget = legalMap.has(`${r},${c}`);
@@ -377,8 +383,16 @@ export const Board: React.FC<BoardProps> = memo(
                     className={`hit-cell${isTarget ? ' is-target' : ''}`}
                     style={posStyle(r, c)}
                     aria-label={`Ô hàng ${r + 1} cột ${c + 1}`}
+                    onPointerDown={(ev) => {
+                      if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+                      ev.stopPropagation();
+                      lastPointerDownAt.current = Date.now();
+                      if (!drawWarnText && !game.over) onSquareTap(r, c);
+                    }}
                     onClick={(ev) => {
                       ev.stopPropagation();
+                      // Keyboard Enter/Space activation or fallback without double firing pointerdown
+                      if (Date.now() - lastPointerDownAt.current < 320) return;
                       if (!drawWarnText && !game.over) onSquareTap(r, c);
                     }}
                   />
@@ -386,8 +400,15 @@ export const Board: React.FC<BoardProps> = memo(
               })}
             </div>
 
+            {checkSide && !game.over && (
+              <div className="check-alert-badge" role="status" aria-live="polite">
+                <span className="dot" />
+                <span>CHIẾU! ({sideName(checkSide)})</span>
+              </div>
+            )}
+
             {game.over && (
-              <div className="win-banner">
+              <div className="win-banner glass-modal">
                 <p className={`win-title${game.winner === 'red' ? ' red' : ''}`}>
                   {game.winner ? `${sideName(game.winner as Side)} thắng!` : 'Hòa!'}
                 </p>
@@ -398,7 +419,7 @@ export const Board: React.FC<BoardProps> = memo(
                     : ''}
                 </p>
                 {onNewOrRematch && (
-                  <button className="btn primary" type="button" onClick={onNewOrRematch}>
+                  <button className="glass-cta" type="button" onClick={onNewOrRematch}>
                     {winActionLabel}
                   </button>
                 )}
@@ -406,14 +427,14 @@ export const Board: React.FC<BoardProps> = memo(
             )}
 
             {drawWarnText && !game.over && (
-              <div className="draw-warn">
+              <div className="draw-warn glass-modal">
                 <p className="dw-title">Cảnh báo: nước này sẽ kết thúc ván</p>
                 <p className="dw-text">{drawWarnText}</p>
-                <div className="btn-row">
-                  <button className="btn primary" type="button" onClick={onConfirmDrawWarn}>
+                <div className="btn-row" style={{ justifyContent: 'center' }}>
+                  <button className="glass-cta" type="button" onClick={onConfirmDrawWarn}>
                     Vẫn đi nước này
                   </button>
-                  <button className="btn" type="button" onClick={onCancelDrawWarn}>
+                  <button className="glass-btn" type="button" onClick={onCancelDrawWarn}>
                     Chọn nước khác
                   </button>
                 </div>

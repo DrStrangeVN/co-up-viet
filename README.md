@@ -1,33 +1,31 @@
-# Cờ Úp Việt — Studio v2.0 (macOS · iOS · Android · Web · Cloudflare)
+# Cờ Úp Việt — v2.1.0 (macOS · iOS · Android · Web · Cloudflare)
 
-Ứng dụng **Cờ Úp Việt v2.0** đa nền tảng kết hợp luật Cờ Úp chuẩn Việt Nam (`Cờ Úp Việt — Bản mẫu bàn cờ` v7), giao diện Studio tối giản không cuộn trang, chế độ bàn cờ **2D / 3D** linh hoạt, hệ thống **Giải Đấu & Kho Quà Tặng**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
+Ứng dụng **Cờ Úp Việt v2.1.0** đa nền tảng đạt chuẩn **Apple Liquid Glass UI** (Light Nordic Frost & Dark Midnight Glass), tích hợp đầy đủ luật Cờ Úp Việt Nam (bao gồm **chiếu dai / đuổi dai quân không bảo vệ** và **luật hòa 120 lượt / 60 nước không ăn**), hệ thống **Giải Đấu Swiss 12:00 · 19:00 · 21:00**, **Kho Quà & Gói Hội Viên Pro**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
 
-## Nâng cấp mới trong v2.0 Studio
+## Nâng cấp nổi bật trong v2.1.0
 
-- **Giao diện Studio tập trung (Desktop Rail + Mobile Zero-Scroll)**:
-  - **Desktop**: Thanh điều hướng trái cố định, bàn cờ trung tâm kèm thanh đánh giá **Eval Bar**, thanh xem lại nước đi **Replay Scrubber**, và bảng **Inspector** (Quân đã lật / Đã ăn / Biên bản / Chat).
-  - **iPhone / Android**: Toàn bộ bàn cờ 9×10, thanh người chơi, đồng hồ, nút thao tác và thanh điều hướng 5 tab (`Đấu`, `Thi đấu`, `Sảnh`, `Kho quà`, `Hồ sơ`) nằm gọn trong 1 khung hình (`100dvh`) không cần cuộn.
-- **Bàn cờ 2D / 3D & Bộ sưu tập Giao diện**:
-  - Chuyển đổi trực tiếp giữa góc nhìn **2D phẳng** và **3D phối cảnh** với 90 ô chạm cùng mặt phẳng (không lệch tọa độ).
-  - 4 mặt bàn (`Gỗ Hương Cổ Điển`, `Trúc Lâm Thiền Đạo`, `Ngọc Bích Vân Mây`, `Hắc Kim Hoàng Gia`), 4 chất liệu quân cờ, 4 khung avatar và 4 hiệu ứng ăn quân.
-- **Hiệu năng & Công cụ kỳ thủ**:
-  - `React.memo` Board + Canvas grid cache chỉ vẽ lại khi thay đổi skin / kích thước / xoay bàn.
-  - **Replay Scrubber** (`|<`, `<`, `>`, `>|`) tua lại từng nước cờ bất kỳ lúc nào.
-  - **Fair Public Eval Bar** (`evaluatePublicAdvantage`) đánh giá ưu thế **chỉ từ quân đã ngửa** (tuyệt đối không nhìn trộm quân úp và tắt trong đấu Online).
-- **Thi đấu, Giải đấu & Quân hàm Việt**:
-  - **7 bậc Quân hàm**: `Tập Sự` → `Kỳ Thủ` → `Kỳ Sĩ` → `Cao Thủ` → `Danh Thủ` → `Đại Sư` → `Kỳ Thánh`.
-  - **3 giải đấu Arena** trên Cloudflare (`Cúp Chớp Hoàng Hôn`, `Đấu Trường Nhanh VN`, `Giải Ẩn Quân Cao Thủ`) với điểm cộng chuỗi thắng + **Top-3 Podium Bảng Xếp Hạng** + **6 bài Cờ Thế Cờ Úp**.
-- **Kho Quà Tặng (Rewards Vault)**:
-  - Ví **🪙 Xu Vàng & 💎 Ngọc Bích**, **Điểm danh 7 ngày**, **4 Nhiệm vụ hằng ngày**, **Rương Bí Ẩn** (200 Xu) và **Cửa hàng Trang bị** đồng bộ SQLite.
+- **True Apple Liquid Glass UI (`/apple-liquid-glass-ui`)**:
+  - **Light & Dark Glass đích thực**: Không nền gradient sặc sỡ trên chrome/nút; dùng bề mặt kính mờ trung tính (`backdrop-filter: blur(...) saturate(...)`), viền specular top `0.75px`, thanh trượt **Độ trong suốt kính (0% – 100%)** (`Crystal 86%`, `Clear 74%`, `Loon 56%`, `Solid 0%`) đổi trực tiếp `--card-alpha`.
+  - **macOS Native Vibrancy**: Cửa sổ macOS ẩn titlebar mặc định, ghép `NSVisualEffectView` (`.behindWindow`, `.active`, `.hudWindow`) bên dưới `WKWebView` trong suốt (`html.is-macos { --blur: none }`).
+  - **Biểu tượng vector mảnh & chấm trạng thái**: Loại bỏ toàn bộ UI emoji, thay bằng bộ SVG monochrome nét mảnh và avatar 4 linh vật huy hiệu SVG.
+- **Chuẩn hóa Luật Cờ Úp & Anti-Cheat (QA Audit P0–P3)**:
+  - Sửa bug **quân úp ăn quân úp đối phương** ở cả 3 chế độ (`Lật quân ăn`, `Không lật`, `Chỉ người ăn thấy`) với redaction phía server cho đối thủ & khán giả.
+  - Chuẩn hóa **Sĩ lật được ra khỏi cung**, **Tượng lật được qua sông**, **luật hòa 120 ply (60 nước)**, **chiếu dai 3 vòng**, và xử thua **đuổi dai quân không có bảo vệ** (`computeUnprotectedChasedKeys` + cảnh báo trước khi đi).
+  - Bảng đồng bộ tên Tướng chuẩn theo phe (`帥` Đỏ / `將` Đen), đảo chiều tọa độ khi Xoay bàn, huy hiệu **`CHIẾU!`** nổi bật, log biên bản mới nhất lên đầu (`↑`), xuất file `.json` thực thụ, và tab **Luật Cờ Úp Việt** chi tiết ngay cạnh bàn cờ.
+  - Sửa phản hồi chạm nhanh trên iOS/Android bằng `onPointerDown`, hộp thoại xác nhận trước khi thoát ván đang chơi, `Thoát Cờ Thế` rõ ràng, hỗ trợ mọi biến thắng hợp lệ trong Cờ Thế kèm phản đòn của Đen.
+- **Backend Cloudflare Strict & Hệ Sinh Thái**:
+  - Truy vấn phòng không tồn tại (`GET /api/rooms/:code`) trả **HTTP 404** chuẩn (không tự sinh phòng ma khi nhập mã sai).
+  - Đồng bộ tài khoản đa thiết bị qua **Tên tài khoản + mã PIN 4–16 ký tự** (`POST /api/auth/login`), lưu Elo, Gói Hội Viên Pro (`29.000đ/tháng`, `290.000đ/năm`), Gỡ QC (`29.000đ`), và vật phẩm (`19.000đ–29.000đ`).
+  - Hệ thống giải đấu hằng ngày gồm **Giải Swiss 12:00 (Trưa)**, **19:00 (Tối)**, **21:00 (Cao Thủ)** và **Cúp Cờ Chớp Hoàng Hôn**.
 
-## Ảnh chụp màn hình thực tế (iPhone 18 Pro Simulator — v2.0)
+## Ảnh chụp màn hình thực tế (iPhone 18 Pro Simulator — v2.1.0)
 
-![Cờ Úp Việt v2.0 trên iPhone Simulator](docs/screenshots/ios-v2-board.png)
+![Cờ Úp Việt v2.1.0 Apple Liquid Glass trên iPhone Simulator](docs/screenshots/ios-v2.1-liquid-glass.png)
 
 ## Cloudflare Backend & Web Live
 
 - **URL chính thức**: `https://co-up-viet.steventri01.workers.dev`
-- Các app macOS, iOS và Android trỏ mặc định về Worker Cloudflare trên (có thể đổi trong mục **Hồ sơ → Máy chủ**).
+- Các app macOS, iOS và Android (`2.1.0`) kết nối mặc định tới Worker Cloudflare trên (có thể chuyển URL máy chủ trong **Hồ sơ → Máy chủ**).
 
 ---
 
@@ -35,12 +33,12 @@
 
 ```text
 co-up-viet/
-├── packages/game-core/     # Luật Cờ Úp, Rank Tiers, Kinh tế/Quà tặng, Fair Eval & AI, Jieqi FEN, Cờ Thế
+├── packages/game-core/     # Luật Cờ Úp, Đuổi dai / 120-ply, Rank Tiers, Kinh tế & Pro Plans, Fair Eval & AI, Cờ Thế
 ├── apps/backend/           # Cloudflare Workers (Hono) + Durable Objects (LobbyDO, GameRoomDO SQLite)
-├── apps/web/               # React 19 + TypeScript + Vite (2D/3D Board, Studio Layout, Web Worker AI)
-├── apps/apple/             # XcodeGen project cho macOS 14+ & iOS/iPadOS 17+ (v2.0.0)
-├── apps/android/           # Gradle + Kotlin Android Studio project (SDK 34, v2.0.0)
-└── docs/                   # Phân tích thị trường & đặc tả Studio v2.0
+├── apps/web/               # React 19 + TypeScript + Vite (Apple Liquid Glass UI, 2D/3D Board, Web Worker AI)
+├── apps/apple/             # XcodeGen project cho macOS 14+ (NSVisualEffectView) & iOS/iPadOS 17+ (v2.1.0)
+├── apps/android/           # Gradle + Kotlin Android Studio project (SDK 34, v2.1.0)
+└── docs/                   # Tài liệu, đặc tả & ảnh chụp đa nền tảng
 ```
 
 ---
@@ -49,12 +47,12 @@ co-up-viet/
 
 ```bash
 pnpm install
-pnpm test           # Kiểm thử @co-up/game-core (15/15)
+pnpm test           # Kiểm thử @co-up/game-core (21/21)
 pnpm build:web      # Build Web và đồng bộ tài nguyên sang backend, apple, android
 pnpm typecheck
 ```
 
-### E2E Backend Local (Cloudflare Wrangler)
+### E2E Backend (Local Wrangler hoặc Live Worker)
 ```bash
 pnpm --filter @co-up/backend dev
 # Terminal khác:
@@ -72,6 +70,6 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project CoU
 ### Build Android (.apk)
 ```bash
 cd apps/android
-ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ./gradlew assembleDebug
+JAVA_HOME=$(/usr/libexec/java_home -v 21) ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ./gradlew assembleDebug
 # Output: apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```

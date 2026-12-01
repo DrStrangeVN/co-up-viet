@@ -93,6 +93,9 @@ export const apiClient = {
   listRooms(baseUrl: string) {
     return req<{ rooms: PublicRoomSummary[] }>(baseUrl, '/api/rooms');
   },
+  getRoom(baseUrl: string, code: string) {
+    return req<{ room: PublicRoomSummary }>(baseUrl, `/api/rooms/${encodeURIComponent(code)}`);
+  },
   createRoom(
     baseUrl: string,
     input: {
@@ -185,6 +188,38 @@ export const apiClient = {
     return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/reward-game', {
       method: 'POST',
       body: JSON.stringify({ playerId, outcome, flips }),
+    });
+  },
+
+  activatePlan(
+    baseUrl: string,
+    playerId: string,
+    plan: 'pro-monthly' | 'pro-yearly' | 'ad-free',
+  ) {
+    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/activate-plan', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, plan }),
+    });
+  },
+
+  authLogin(
+    baseUrl: string,
+    input: {
+      username: string;
+      pin: string;
+      currentPlayerId?: string;
+      name?: string;
+      avatarColor?: string;
+    },
+  ) {
+    return req<{
+      profile: PlayerProfile;
+      wallet: WalletState;
+      accountName: string;
+      created: boolean;
+    }>(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 

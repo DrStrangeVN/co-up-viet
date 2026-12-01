@@ -311,17 +311,10 @@ export class GameRoomDO extends DurableObject<Env> {
     }
 
     if (!this.room) {
-      // Allow direct room creation via code if accessed directly
-      const code = url.pathname.split('/').pop()?.toUpperCase() || 'ROOM01';
-      this.room = this.createFreshRoom({
-        code,
-        hostName: 'Kỳ Thủ',
-        hostElo: 1200,
-        timeControl: 'rapid10',
-        revealMode: 'flip',
-        isPublic: false,
-      });
-      this.saveRoom();
+      return Response.json(
+        { error: 'Không tìm thấy phòng đấu hoặc phòng đã kết thúc.' },
+        { status: 404 },
+      );
     }
 
     const pair = new WebSocketPair();

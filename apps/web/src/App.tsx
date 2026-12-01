@@ -7,19 +7,20 @@ import {
   DAILY_STREAK_REWARDS,
   DEFAULT_EQUIPPED,
   DEFAULT_OWNED,
+  NO_CAP_LIMIT,
   TIME_CONTROLS,
-  allLegalMoves,
   applyMove,
   createInitialGameState,
   evaluatePublicAdvantage,
   exportMatchJson,
   findShopItem,
+  formatMoveForPerspective,
   inCheck,
   legalMovesForPiece,
-  otherSide,
   previewMoveOutcomeWarning,
   rollMysteryChestReward,
   sideName,
+  toJieqiFen,
   type BotLevel,
   type ChestReward,
   type CosmeticSlot,
@@ -38,6 +39,21 @@ import {
   type WalletState,
 } from '@co-up/game-core';
 import { Board } from './components/Board.js';
+import {
+  IconBoard,
+  IconBook,
+  IconDrop,
+  IconFlip,
+  IconGlobe,
+  IconMoon,
+  IconSliders,
+  IconSun,
+  IconTrophy,
+  IconUser,
+  IconVault,
+  IconVolumeOff,
+  IconVolumeOn,
+} from './components/Icons.js';
 import { ProfileView } from './components/ProfileView.js';
 import { AvatarWithFrame, RankBadge } from './components/RankBadge.js';
 import { ReplayBar } from './components/ReplayBar.js';
@@ -53,14 +69,14 @@ type NavTab = 'play' | 'compete' | 'lobby' | 'vault' | 'profile';
 type PlayMode = 'bot' | 'hotseat' | 'online' | 'puzzle';
 type ColorMode = 'auto' | 'light' | 'dark';
 type BoardViewMode = '2d' | '3d';
-type InspectorTab = 'pieces' | 'log';
+type InspectorTab = 'pieces' | 'log' | 'rules';
 
 const PROFILE_KEY = 'coup_profile_v1';
 const PREFS_KEY = 'coup_prefs_v2';
 const PUZZLE_DONE_KEY = 'coup_puzzles_done_v1';
 const WALLET_KEY = 'coup_wallet_v2';
 
-const AVATAR_COLORS = ['#b33724', '#2e6b4e', '#37332e', '#9a681c', '#3c4f76', '#7b3e68'];
+const AVATAR_COLORS = ['#2f66c2', '#248a5e', '#b36d2b', '#bf4b60', '#5e56b0'];
 const QUICK_CHATS = [
   'Chào kỳ thủ!',
   'Nước hay quá!',
@@ -68,10 +84,17 @@ const QUICK_CHATS = [
   'Ván nữa không?',
   'Cảm ơn đã chỉ giáo!',
 ];
+const GLASS_PRESETS = [
+  { label: 'Crystal 86%', val: 0.86 },
+  { label: 'Clear 74%', val: 0.74 },
+  { label: 'Loon 56%', val: 0.56 },
+  { label: 'Solid 0%', val: 0 },
+];
 
 interface StoredPrefs {
   boardView: BoardViewMode;
   colorMode: ColorMode;
+  glassTr: number;
   showViSub: boolean;
   showEvalBar: boolean;
   muted: boolean;
@@ -83,6 +106,7 @@ interface StoredPrefs {
 const DEFAULT_PREFS: StoredPrefs = {
   boardView: '2d',
   colorMode: 'auto',
+  glassTr: 0.56,
   showViSub: true,
   showEvalBar: true,
   muted: false,
@@ -90,6 +114,28 @@ const DEFAULT_PREFS: StoredPrefs = {
   revealMode: 'flip',
   timeControl: 'rapid10',
 };
+
+function computeGlassAlphas(tr: number, dark: boolean) {
+  const clamped = Math.min(1, Math.max(0, tr));
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * Math.min(1, Math.max(0, t));
+  const piece = (solid: number, bal: number, crys: number) =>
+    clamped <= 0.56 ? lerp(solid, bal, clamped / 0.56) : lerp(bal, crys, (clamped - 0.56) / 0.44);
+
+  if (dark) {
+    return {
+      outer: piece(0.96, 0.2, 0.04),
+      side: piece(0.94, 0.26, 0.08),
+      card: piece(0.95, 0.46, 0.2),
+      field: piece(0.18, 0.07, 0.04),
+    };
+  }
+  return {
+    outer: clamped >= 0.45 ? 0 : lerp(0.96, 0, clamped / 0.45),
+    side: piece(0.88, 0.08, 0.01),
+    card: piece(0.95, 0.44, 0.18),
+    field: piece(0.9, 0.42, 0.18),
+  };
+}
 
 function loadPrefs(): StoredPrefs {
   try {
@@ -129,6 +175,9 @@ function loadOrCreateProfile(): PlayerProfile {
 function defaultWallet(playerId: string): WalletState {
   return {
     playerId,
+    accountName: null,
+    proPlan: 'none',
+    adFree: false,
     coins: 500,
     gems: 15,
     checkinStreak: 0,
@@ -181,16 +230,23 @@ export const App: React.FC = () => {
   const [humanSide, setHumanSide] = useState<Side>('red');
   const [flipped, setFlipped] = useState(false);
 
-  // Studio UI preferences
+  // Liquid Glass Studio UI state
   const [boardView, setBoardView] = useState<BoardViewMode>(initialPrefs.boardView);
   const [colorMode, setColorMode] = useState<ColorMode>(initialPrefs.colorMode);
+  const [glassTr, setGlassTr] = useState<number>(initialPrefs.glassTr);
+  const [glassPopoverOpen, setGlassPopoverOpen] = useState(false);
   const [showViSub, setShowViSub] = useState<boolean>(initialPrefs.showViSub);
   const [showEvalBar, setShowEvalBar] = useState<boolean>(initialPrefs.showEvalBar);
   const [muted, setMuted] = useState<boolean>(initialPrefs.muted);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('pieces');
 
-  // Modals / Drawers
+  // Modals & Setup draft state (protects live game until confirmed)
   const [setupOpen, setSetupOpen] = useState(false);
+  const [draftMode, setDraftMode] = useState<'bot' | 'hotseat'>('bot');
+  const [draftBotLevel, setDraftBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
+  const [draftRevealMode, setDraftRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
+  const [draftSide, setDraftSide] = useState<Side>('red');
+  const [confirmNewGameModal, setConfirmNewGameModal] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
 
   // Local Game + Snapshots for Replay Scrubber
@@ -207,6 +263,7 @@ export const App: React.FC = () => {
     toR: number;
     toC: number;
   } | null>(null);
+  const [hintMessage, setHintMessage] = useState<string | null>(null);
   const [pendingDrawMove, setPendingDrawMove] = useState<{
     fromR: number;
     fromC: number;
@@ -222,6 +279,7 @@ export const App: React.FC = () => {
   const [lastChestReward, setLastChestReward] = useState<ChestReward | null>(null);
   const [serverUrl, setServerUrl] = useState<string>(() => getDefaultServerUrl());
   const [serverStatus, setServerStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
+  const [serverLatencyMs, setServerLatencyMs] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -229,6 +287,7 @@ export const App: React.FC = () => {
   const [timeControl, setTimeControl] = useState<TimeControlId>(initialPrefs.timeControl);
   const [roomPublic, setRoomPublic] = useState(true);
   const [joinCode, setJoinCode] = useState('');
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [matchmakeState, setMatchmakeState] = useState<'idle' | 'searching'>('idle');
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshotPayload | null>(null);
@@ -267,22 +326,35 @@ export const App: React.FC = () => {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3400);
   }, []);
 
-  // Persist prefs & theme attributes
+  // Resolve effective light/dark & apply Liquid Glass transparency tokens live
+  const applyGlassTokens = useCallback((mode: ColorMode, tr: number) => {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    const isDark = mode === 'dark' || (mode === 'auto' && prefersDark);
+    const root = document.documentElement;
+    root.dataset.colorMode = mode;
+    const a = computeGlassAlphas(tr, isDark);
+    root.style.setProperty('--glass-tr', tr.toFixed(2));
+    root.style.setProperty('--outer-alpha', a.outer.toFixed(3));
+    root.style.setProperty('--side-alpha', a.side.toFixed(3));
+    root.style.setProperty('--card-alpha', a.card.toFixed(3));
+    root.style.setProperty('--field-alpha', a.field.toFixed(3));
+  }, []);
+
   useEffect(() => {
-    document.documentElement.dataset.colorMode = colorMode;
-    document.documentElement.dataset.theme =
-      wallet.equipped.boardSkin === 'zen-bamboo'
-        ? 'zen'
-        : wallet.equipped.boardSkin === 'royal-lacquer'
-          ? 'lacquer'
-          : 'classic';
+    applyGlassTokens(colorMode, glassTr);
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const onSysChange = () => applyGlassTokens(colorMode, glassTr);
+    mq?.addEventListener?.('change', onSysChange);
     try {
       const prefs: StoredPrefs = {
         boardView,
         colorMode,
+        glassTr,
         showViSub,
         showEvalBar,
         muted,
@@ -294,7 +366,19 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
-  }, [boardView, colorMode, showViSub, showEvalBar, muted, botLevel, revealMode, timeControl, wallet.equipped.boardSkin]);
+    return () => mq?.removeEventListener?.('change', onSysChange);
+  }, [
+    colorMode,
+    glassTr,
+    boardView,
+    showViSub,
+    showEvalBar,
+    muted,
+    botLevel,
+    revealMode,
+    timeControl,
+    applyGlassTokens,
+  ]);
 
   useEffect(() => {
     sfx.muted = muted;
@@ -309,11 +393,13 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Health + Profile + Wallet sync
+  // Health + Profile + Wallet + Tournament sync
   const syncWithBackend = useCallback(
     async (baseUrl: string, prof: PlayerProfile) => {
+      const t0 = performance.now();
       try {
         await apiClient.health(baseUrl);
+        setServerLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
         setServerStatus('online');
         const [profRes, walRes, tourRes] = await Promise.all([
           apiClient.upsertProfile(baseUrl, {
@@ -328,15 +414,19 @@ export const App: React.FC = () => {
         localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
         saveWalletLocal(walRes.wallet);
         setTournaments(tourRes.tournaments);
-      } catch {
+      } catch (err) {
         setServerStatus('offline');
+        setServerLatencyMs(null);
+        throw err;
       }
     },
     [saveWalletLocal],
   );
 
   useEffect(() => {
-    void syncWithBackend(serverUrl, profile);
+    void syncWithBackend(serverUrl, profile).catch(() => {
+      // offline mode handled silently on boot
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverUrl]);
 
@@ -351,7 +441,7 @@ export const App: React.FC = () => {
       setLeaderboard(lbRes.entries);
       setRecentMatches(mtRes.matches);
     } catch {
-      showToast('Chưa kết nối được Cloudflare để tải bảng giải đấu.');
+      showToast('Chưa kết nối được Cloudflare để tải dữ liệu thi đấu.');
     }
   }, [serverUrl, profile.id, showToast]);
 
@@ -369,14 +459,12 @@ export const App: React.FC = () => {
     if (navTab === 'lobby') void refreshLobbyRooms();
   }, [navTab, refreshCompeteData, refreshLobbyRooms]);
 
-  // Live clock tick
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'playing' || onlineRoom.game.over) return;
     const iv = setInterval(() => setClockNow(Date.now()), 250);
     return () => clearInterval(iv);
   }, [onlineRoom]);
 
-  // Live game vs Replay Snapshot
   const liveGame: GameState =
     playMode === 'online' && onlineRoom ? onlineRoom.game : localGame;
   const activeViewer =
@@ -392,13 +480,11 @@ export const App: React.FC = () => {
 
   const isReplaying = viewPly !== null && viewPly < liveGame.log.length;
 
-  // Fair public eval bar (never peeks hidden faceDown pieces; hidden in online play)
   const evalData = useMemo(() => {
     if (!showEvalBar || playMode === 'online') return { scoreCp: 0, redWinPct: 50 };
     return evaluatePublicAdvantage(displayedGame);
   }, [showEvalBar, playMode, displayedGame]);
 
-  // Reward local/bot/puzzle game completion to wallet
   const grantGameReward = useCallback(
     async (outcome: 'win' | 'draw' | 'loss' | 'puzzle', flips: number, key: string) => {
       if (rewardedGameKeysRef.current.has(key)) return;
@@ -414,7 +500,8 @@ export const App: React.FC = () => {
         }
       }
 
-      const deltaCoins = outcome === 'win' ? 60 : outcome === 'puzzle' ? 80 : outcome === 'draw' ? 35 : 20;
+      const deltaCoins =
+        outcome === 'win' ? 60 : outcome === 'puzzle' ? 80 : outcome === 'draw' ? 35 : 20;
       const next: WalletState = {
         ...wallet,
         coins: wallet.coins + deltaCoins,
@@ -439,26 +526,31 @@ export const App: React.FC = () => {
     [serverStatus, serverUrl, profile.id, wallet, saveWalletLocal],
   );
 
-  // Start local / puzzle
   const startNewLocalGame = useCallback(
     (
-      nextMode: PlayMode = playMode === 'online' ? 'bot' : playMode,
+      nextMode: PlayMode = playMode === 'online' || playMode === 'puzzle' ? 'bot' : playMode,
       nextReveal: RevealMode = revealMode,
       nextSide: Side = humanSide,
+      nextBotLevel: BotLevel = botLevel,
     ) => {
       setPlayMode(nextMode);
+      setBotLevel(nextBotLevel);
+      setRevealMode(nextReveal);
+      setHumanSide(nextSide);
       setLocalGame(createInitialGameState(nextReveal));
       setUndoStack([]);
       setSelectedId(null);
       setLegalMoves([]);
       setHintMove(null);
+      setHintMessage(null);
       setPendingDrawMove(null);
       setViewPly(null);
       setBotThinking(false);
       setPuzzleBanner(null);
       setFlipped(nextMode === 'bot' && nextSide === 'black');
+      sfx.start();
     },
-    [playMode, revealMode, humanSide],
+    [playMode, revealMode, humanSide, botLevel],
   );
 
   const startPuzzle = useCallback((puz: PuzzleDef) => {
@@ -470,13 +562,14 @@ export const App: React.FC = () => {
     setSelectedId(null);
     setLegalMoves([]);
     setHintMove(null);
+    setHintMessage(null);
     setPendingDrawMove(null);
     setViewPly(null);
-    setPuzzleBanner(null);
+    setPuzzleBanner('Mục tiêu: Đỏ đi thắng hoặc tìm nước sát cục chuẩn Cờ Úp.');
     setFlipped(puz.turn === 'black');
+    sfx.start();
   }, []);
 
-  // Native menu / Android back handlers
   useEffect(() => {
     window.__coUpCommand = (cmd: string) => {
       if (cmd === 'newGame') {
@@ -484,12 +577,14 @@ export const App: React.FC = () => {
         startNewLocalGame('bot');
       } else if (cmd === 'undo') {
         if (playMode !== 'online' && undoStack.length > 0 && !botThinking) {
-          const steps = playMode === 'bot' ? Math.min(2, undoStack.length) : 1;
+          const steps = playMode === 'bot' || playMode === 'puzzle' ? Math.min(2, undoStack.length) : 1;
           const prev = undoStack[undoStack.length - steps];
           setUndoStack((s) => s.slice(0, s.length - steps));
           setLocalGame(prev);
           setSelectedId(null);
           setLegalMoves([]);
+          setHintMove(null);
+          setHintMessage(null);
           setViewPly(null);
         }
       } else if (cmd === 'flipBoard') {
@@ -503,6 +598,10 @@ export const App: React.FC = () => {
         setSetupOpen(false);
         return true;
       }
+      if (confirmNewGameModal) {
+        setConfirmNewGameModal(false);
+        return true;
+      }
       if (mobileSheetOpen) {
         setMobileSheetOpen(false);
         return true;
@@ -513,14 +612,27 @@ export const App: React.FC = () => {
       }
       return false;
     };
-  }, [setupOpen, mobileSheetOpen, navTab, playMode, undoStack, botThinking, startNewLocalGame]);
+  }, [setupOpen, confirmNewGameModal, mobileSheetOpen, navTab, playMode, undoStack, botThinking, startNewLocalGame]);
 
-  // WebSocket connect
+  // WebSocket connect with strict server-side room check first
   const connectToRoom = useCallback(
-    (code: string, preferSide: 'auto' | 'spectator' = 'auto') => {
+    async (code: string, preferSide: 'auto' | 'spectator' = 'auto') => {
       const cleanCode = code.trim().toUpperCase();
       if (!/^[A-Z0-9]{4,10}$/.test(cleanCode)) {
-        showToast('Mã phòng phải gồm 4-10 ký tự.');
+        const msg = 'Mã phòng phải gồm 4-10 ký tự chữ/số.';
+        setJoinError(msg);
+        showToast(msg);
+        return;
+      }
+      setJoinError(null);
+
+      try {
+        await apiClient.getRoom(serverUrl, cleanCode);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : `Không tìm thấy phòng #${cleanCode}.`;
+        setJoinError(msg);
+        showToast(msg);
         return;
       }
 
@@ -529,6 +641,7 @@ export const App: React.FC = () => {
       setSelectedId(null);
       setLegalMoves([]);
       setHintMove(null);
+      setHintMessage(null);
       setPendingDrawMove(null);
       setViewPly(null);
 
@@ -560,9 +673,11 @@ export const App: React.FC = () => {
                 setViewPly(null);
                 const lastRec = msg.payload.game.log[nextLen - 1];
                 if (msg.payload.game.over) {
-                  sfx.win();
+                  if (msg.payload.game.winner === null) sfx.draw();
+                  else if (msg.payload.game.winner === msg.payload.yourSeat) sfx.win();
+                  else sfx.loss();
                   triggerHaptic('success');
-                  void syncWithBackend(serverUrl, profile);
+                  void syncWithBackend(serverUrl, profile).catch(() => {});
                 } else if (lastRec.isCheck) {
                   sfx.check();
                   triggerHaptic('warning');
@@ -607,10 +722,11 @@ export const App: React.FC = () => {
     startNewLocalGame('bot');
   };
 
-  // Move Execution
+  // Move Execution + Puzzle Adjudication Fixes
   const executeMove = useCallback(
     (fromR: number, fromC: number, toR: number, toC: number) => {
       setHintMove(null);
+      setHintMessage(null);
       setViewPly(null);
 
       if (playMode === 'online') {
@@ -632,8 +748,11 @@ export const App: React.FC = () => {
       setLegalMoves([]);
 
       if (res.state.over) {
-        sfx.win();
+        if (res.state.winner === null) sfx.draw();
+        else if (playMode === 'bot' && res.state.winner !== humanSide) sfx.loss();
+        else sfx.win();
         triggerHaptic('success');
+
         const flips = res.state.log.filter((m) => m.moverWasFaceDown).length;
         const outcome: 'win' | 'draw' | 'loss' =
           res.state.winner === null
@@ -643,11 +762,13 @@ export const App: React.FC = () => {
                 ? 'win'
                 : 'loss'
               : 'win';
-        void grantGameReward(
-          outcome,
-          flips,
-          `local-${res.state.log.length}-${res.state.winReason}`,
-        );
+        if (playMode !== 'puzzle') {
+          void grantGameReward(
+            outcome,
+            flips,
+            `local-${res.state.log.length}-${res.state.winReason}`,
+          );
+        }
       } else if (res.record.isCheck) {
         sfx.check();
         triggerHaptic('warning');
@@ -664,13 +785,19 @@ export const App: React.FC = () => {
 
       if (playMode === 'puzzle') {
         const expected = activePuzzle.solution[0];
-        if (
+        const isOptimal =
           expected.fromR === fromR &&
           expected.fromC === fromC &&
           expected.toR === toR &&
-          expected.toC === toC
-        ) {
-          setPuzzleBanner('Chính xác! Bạn đã phá giải thành công thế cờ (+80 Xu).');
+          expected.toC === toC;
+        const wonPuzzle = res.state.over && res.state.winner === activePuzzle.turn;
+
+        if (wonPuzzle || isOptimal) {
+          setPuzzleBanner(
+            isOptimal
+              ? 'Chính xác! Bạn đã tìm đúng nước giải tối ưu (+80 Xu).'
+              : 'Đã giải thành công thế cờ! (Gợi ý nước tối ưu cũng khả dụng qua nút Gợi ý)',
+          );
           if (!solvedPuzzles.includes(activePuzzle.id)) {
             const next = [...solvedPuzzles, activePuzzle.id];
             setSolvedPuzzles(next);
@@ -681,8 +808,12 @@ export const App: React.FC = () => {
             }
           }
           void grantGameReward('puzzle', 0, `puzzle-${activePuzzle.id}`);
+        } else if (!res.state.over) {
+          setPuzzleBanner(
+            `Nước này chưa dứt điểm được đối phương — gợi ý: ${activePuzzle.hint}`,
+          );
         } else {
-          setPuzzleBanner('Chưa đúng nước giải chuẩn — bấm "Đi lại" để thử lại nhé.');
+          setPuzzleBanner('Chưa giải được thế cờ — bấm "Đi lại" để thử nước khác.');
         }
       }
     },
@@ -697,6 +828,26 @@ export const App: React.FC = () => {
     ],
   );
 
+  // Bot reply in Bot mode AND opponent reply in Puzzle mode when player plays non-terminating move
+  useEffect(() => {
+    if (localGame.over) return;
+    const isBotTurn = playMode === 'bot' && localGame.turn !== humanSide;
+    const isPuzzleReplyTurn = playMode === 'puzzle' && localGame.turn !== activePuzzle.turn;
+    if (!isBotTurn && !isPuzzleReplyTurn) return;
+
+    let cancelled = false;
+    setBotThinking(true);
+    const delayLevel = isPuzzleReplyTurn ? 'medium' : botLevel;
+    void computeBotMoveAsync(localGame, delayLevel).then((pick) => {
+      if (cancelled) return;
+      setBotThinking(false);
+      if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playMode, localGame, humanSide, botLevel, activePuzzle.turn, executeMove]);
+
   const handleSquareTap = (r: number, c: number) => {
     if (isReplaying) {
       setViewPly(null);
@@ -704,6 +855,7 @@ export const App: React.FC = () => {
     }
     if (liveGame.over) return;
     if (playMode === 'bot' && (botThinking || liveGame.turn !== humanSide)) return;
+    if (playMode === 'puzzle' && (botThinking || liveGame.turn !== activePuzzle.turn)) return;
     if (playMode === 'online') {
       if (!onlineRoom || onlineRoom.status !== 'playing') return;
       if (onlineRoom.yourSeat !== liveGame.turn) return;
@@ -748,36 +900,37 @@ export const App: React.FC = () => {
     }
   };
 
-  // Bot turn
-  useEffect(() => {
-    if (playMode !== 'bot' || localGame.over || localGame.turn === humanSide) return;
-    let cancelled = false;
-    setBotThinking(true);
-    void computeBotMoveAsync(localGame, botLevel).then((pick) => {
-      if (cancelled) return;
-      setBotThinking(false);
-      if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [playMode, localGame, humanSide, botLevel, executeMove]);
-
   const handleHint = async () => {
     if (playMode === 'online' || liveGame.over) return;
+    const applyHintVisual = (pick: { fromR: number; fromC: number; toR: number; toC: number }, extraNote?: string) => {
+      setHintMove(pick);
+      const piece = liveGame.pieces.find(
+        (p) => !p.captured && p.row === pick.fromR && p.col === pick.fromC,
+      );
+      if (piece) {
+        setSelectedId(piece.id);
+        setLegalMoves(legalMovesForPiece(piece, liveGame.pieces));
+      }
+      const fc = (flipped ? 8 - pick.fromC : pick.fromC) + 1;
+      const fr = (flipped ? 9 - pick.fromR : pick.fromR) + 1;
+      const tc = (flipped ? 8 - pick.toC : pick.toC) + 1;
+      const tr = (flipped ? 9 - pick.toR : pick.toR) + 1;
+      const msg = `Gợi ý: cột ${fc}, hàng ${fr} -> cột ${tc}, hàng ${tr}${extraNote ? ` (${extraNote})` : ''}`;
+      setHintMessage(msg);
+      showToast(msg);
+    };
+
     if (playMode === 'puzzle') {
-      const s = activePuzzle.solution[0];
-      setHintMove(s);
-      showToast(activePuzzle.hint);
+      applyHintVisual(activePuzzle.solution[0], activePuzzle.hint);
       return;
     }
     setBotThinking(true);
     const pick = await computeBotMoveAsync(localGame, 'hard');
     setBotThinking(false);
-    if (pick) setHintMove(pick);
+    if (pick) applyHintVisual(pick);
   };
 
-  // Matchmake / Lobby Actions
+  // Lobby & Tournament handlers
   const handleQuickMatchmake = async () => {
     setMatchmakeState('searching');
     try {
@@ -791,7 +944,7 @@ export const App: React.FC = () => {
       });
       if (res.status === 'matched') {
         setMatchmakeState('idle');
-        connectToRoom(res.roomCode);
+        void connectToRoom(res.roomCode);
       } else {
         showToast('Đang tìm đối thủ trên Cloudflare…');
         window.setTimeout(async () => {
@@ -805,7 +958,7 @@ export const App: React.FC = () => {
               revealMode,
             });
             setMatchmakeState('idle');
-            if (retry.status === 'matched') connectToRoom(retry.roomCode);
+            if (retry.status === 'matched') void connectToRoom(retry.roomCode);
           } catch {
             setMatchmakeState('idle');
           }
@@ -826,13 +979,12 @@ export const App: React.FC = () => {
         revealMode,
         isPublic: roomPublic,
       });
-      connectToRoom(res.code);
+      void connectToRoom(res.code);
     } catch {
       showToast('Không tạo được phòng đấu trên Cloudflare.');
     }
   };
 
-  // Tournament Actions
   const handleJoinTournament = async (id: string) => {
     try {
       const res = await apiClient.joinTournament(serverUrl, id, {
@@ -841,7 +993,7 @@ export const App: React.FC = () => {
         elo: profile.elo,
       });
       setTournaments(res.tournaments);
-      showToast('Đã ghi danh tham gia giải đấu!');
+      showToast('Đã ghi danh vào giải Swiss!');
     } catch {
       showToast('Cần kết nối Cloudflare để ghi danh giải đấu.');
     }
@@ -855,13 +1007,13 @@ export const App: React.FC = () => {
         elo: profile.elo,
         avatarColor: profile.avatarColor,
       });
-      connectToRoom(res.roomCode);
+      void connectToRoom(res.roomCode);
     } catch {
       showToast('Không tìm được trận giải đấu lúc này.');
     }
   };
 
-  // Vault Actions (Online + Local Fallback)
+  // Vault & Account handlers
   const handleCheckin = async () => {
     if (wallet.checkedInToday) return;
     if (serverStatus === 'online') {
@@ -870,7 +1022,7 @@ export const App: React.FC = () => {
         saveWalletLocal(res.wallet);
         sfx.win();
         triggerHaptic('success');
-        showToast(`Điểm danh +${res.coinsAdded} Xu, +${res.gemsAdded} Ngọc!`);
+        showToast(`Điểm danh +${res.coinsAdded} Xu, +${res.gemsAdded} Ngọc`);
         return;
       } catch {
         // fallback below
@@ -879,18 +1031,17 @@ export const App: React.FC = () => {
     const dayIndex = wallet.checkinStreak % 7;
     const reward = DAILY_STREAK_REWARDS[dayIndex];
     const today = new Date().toISOString().slice(0, 10);
-    const next: WalletState = {
+    saveWalletLocal({
       ...wallet,
       coins: wallet.coins + reward.coins,
       gems: wallet.gems + reward.gems,
       checkinStreak: wallet.checkinStreak + 1,
       lastCheckinDay: today,
       checkedInToday: true,
-    };
-    saveWalletLocal(next);
+    });
     sfx.win();
     triggerHaptic('success');
-    showToast(`Điểm danh +${reward.coins} Xu, +${reward.gems} Ngọc!`);
+    showToast(`Điểm danh +${reward.coins} Xu, +${reward.gems} Ngọc`);
   };
 
   const handleClaimQuest = async (questId: string) => {
@@ -899,7 +1050,7 @@ export const App: React.FC = () => {
         const res = await apiClient.claimQuest(serverUrl, profile.id, questId);
         saveWalletLocal(res.wallet);
         sfx.flip();
-        showToast('Đã nhận thưởng nhiệm vụ!');
+        showToast('Đã nhận thưởng nhiệm vụ.');
         return;
       } catch {
         // fallback
@@ -907,15 +1058,14 @@ export const App: React.FC = () => {
     }
     const target = wallet.quests.find((q) => q.id === questId);
     if (!target || target.claimed || target.progress < target.target) return;
-    const next: WalletState = {
+    saveWalletLocal({
       ...wallet,
       coins: wallet.coins + target.rewardCoins,
       gems: wallet.gems + target.rewardGems,
       quests: wallet.quests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
-    };
-    saveWalletLocal(next);
+    });
     sfx.flip();
-    showToast(`+${target.rewardCoins} Xu, +${target.rewardGems} Ngọc!`);
+    showToast(`+${target.rewardCoins} Xu, +${target.rewardGems} Ngọc`);
   };
 
   const handleOpenChest = async () => {
@@ -937,13 +1087,12 @@ export const App: React.FC = () => {
     }
     const reward = rollMysteryChestReward(wallet.owned);
     const nextOwned = reward.item ? [...wallet.owned, reward.item.id] : wallet.owned;
-    const next: WalletState = {
+    saveWalletLocal({
       ...wallet,
       coins: wallet.coins - CHEST_COST_COINS + reward.coinsDelta,
       gems: wallet.gems + reward.gemsDelta,
       owned: Array.from(new Set(nextOwned)),
-    };
-    saveWalletLocal(next);
+    });
     setLastChestReward(reward);
     sfx.win();
     triggerHaptic('success');
@@ -957,7 +1106,7 @@ export const App: React.FC = () => {
         const res = await apiClient.buyShopItem(serverUrl, profile.id, itemId);
         saveWalletLocal(res.wallet);
         sfx.flip();
-        showToast(`Đã sở hữu & trang bị ${item.name}!`);
+        showToast(`Đã mở khóa & trang bị ${item.name}.`);
         return;
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Không đủ số dư.');
@@ -972,16 +1121,15 @@ export const App: React.FC = () => {
       showToast(`Cần ${item.price} Ngọc.`);
       return;
     }
-    const next: WalletState = {
+    saveWalletLocal({
       ...wallet,
       coins: item.currency === 'coins' ? wallet.coins - item.price : wallet.coins,
       gems: item.currency === 'gems' ? wallet.gems - item.price : wallet.gems,
       owned: [...wallet.owned, item.id],
       equipped: { ...wallet.equipped, [item.slot]: item.id },
-    };
-    saveWalletLocal(next);
+    });
     sfx.flip();
-    showToast(`Đã mua & trang bị ${item.name}!`);
+    showToast(`Đã mở khóa & trang bị ${item.name}.`);
   };
 
   const handleEquipItem = async (slot: CosmeticSlot, itemId: string) => {
@@ -990,7 +1138,7 @@ export const App: React.FC = () => {
       try {
         const res = await apiClient.equipItem(serverUrl, profile.id, slot, itemId);
         saveWalletLocal(res.wallet);
-        showToast('Đã thay trang bị mới!');
+        showToast('Đã thay trang bị mới.');
         return;
       } catch {
         // fallback
@@ -1000,7 +1148,56 @@ export const App: React.FC = () => {
       ...wallet,
       equipped: { ...wallet.equipped, [slot]: itemId },
     });
-    showToast('Đã thay trang bị mới!');
+    showToast('Đã thay trang bị mới.');
+  };
+
+  const handleActivatePlan = async (planId: 'pro-monthly' | 'pro-yearly' | 'ad-free') => {
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.activatePlan(serverUrl, profile.id, planId);
+        saveWalletLocal(res.wallet);
+        sfx.win();
+        showToast('Đã kích hoạt quyền lợi thành công!');
+        return;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Không kích hoạt được gói.');
+        return;
+      }
+    }
+    const nextOwned =
+      planId === 'pro-yearly'
+        ? Array.from(new Set([...wallet.owned, 'gold-dragon']))
+        : wallet.owned;
+    saveWalletLocal({
+      ...wallet,
+      proPlan: planId === 'pro-monthly' ? 'monthly' : planId === 'pro-yearly' ? 'yearly' : wallet.proPlan,
+      adFree: true,
+      owned: nextOwned,
+    });
+    sfx.win();
+    showToast('Đã kích hoạt gói (lưu cục bộ khi ngoại tuyến).');
+  };
+
+  const handleLoginAccount = async (username: string, pin: string) => {
+    try {
+      const res = await apiClient.authLogin(serverUrl, {
+        username,
+        pin,
+        currentPlayerId: profile.id,
+        name: profile.name,
+        avatarColor: profile.avatarColor,
+      });
+      setProfile(res.profile);
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(res.profile));
+      saveWalletLocal(res.wallet);
+      showToast(
+        res.created
+          ? `Đã tạo và liên kết tài khoản @${res.accountName}.`
+          : `Đã đăng nhập & đồng bộ tài khoản @${res.accountName}.`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
+    }
   };
 
   // Clocks for online strips
@@ -1031,7 +1228,7 @@ export const App: React.FC = () => {
       return {
         name: seat?.name ?? 'Đang chờ kỳ thủ…',
         elo: seat?.elo ?? 1200,
-        color: seat?.avatarColor ?? (s === 'red' ? '#b33724' : '#37332e'),
+        color: seat?.avatarColor ?? (s === 'red' ? '#b43222' : '#2f66c2'),
         clock: onlineRoom.timeControl === 'unlimited' ? null : s === 'red' ? redClockMs : blackClockMs,
         frame: seat?.playerId === profile.id ? wallet.equipped.avatarFrame : ('none' as const),
       };
@@ -1041,7 +1238,7 @@ export const App: React.FC = () => {
       return {
         name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]}`,
         elo: isHuman ? profile.elo : botLevel === 'master' ? 1850 : botLevel === 'hard' ? 1600 : 1320,
-        color: isHuman ? profile.avatarColor : '#37332e',
+        color: isHuman ? profile.avatarColor : '#475060',
         clock: null,
         frame: isHuman ? wallet.equipped.avatarFrame : ('none' as const),
       };
@@ -1049,7 +1246,7 @@ export const App: React.FC = () => {
     return {
       name: s === 'red' ? 'Bên Đỏ' : 'Bên Đen',
       elo: 1200,
-      color: s === 'red' ? '#b33724' : '#37332e',
+      color: s === 'red' ? '#b43222' : '#2e3440',
       clock: null,
       frame: 'none' as const,
     };
@@ -1062,27 +1259,98 @@ export const App: React.FC = () => {
     playMode === 'online'
       ? `Online · #${onlineRoom?.code ?? '---'}`
       : playMode === 'puzzle'
-        ? `Cờ thế: ${activePuzzle.title}`
+        ? `Cờ thế · ${activePuzzle.title}`
         : playMode === 'hotseat'
-          ? '2 Người cùng máy'
-          : `Đấu Bot (${BOT_LEVEL_LABELS[botLevel]})`;
+          ? '2 Người tại chỗ'
+          : `Đấu Bot · ${BOT_LEVEL_LABELS[botLevel]}`;
 
-  const navItems: Array<{ id: NavTab; icon: string; label: string }> = [
-    { id: 'play', icon: '♟️', label: 'Đấu' },
-    { id: 'compete', icon: '🏆', label: 'Thi đấu' },
-    { id: 'lobby', icon: '🌐', label: 'Sảnh' },
-    { id: 'vault', icon: '🎁', label: 'Kho quà' },
-    { id: 'profile', icon: '👤', label: 'Hồ sơ' },
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: 'play', label: 'Đấu', icon: <IconBoard size={17} /> },
+    { id: 'compete', label: 'Thi đấu', icon: <IconTrophy size={17} /> },
+    { id: 'lobby', label: 'Sảnh', icon: <IconGlobe size={17} /> },
+    { id: 'vault', label: 'Kho quà', icon: <IconVault size={17} /> },
+    { id: 'profile', label: 'Hồ sơ', icon: <IconUser size={17} /> },
   ];
 
-  const handleShare = async () => {
-    const text =
-      playMode === 'online' && onlineRoom
-        ? `Mời vào bàn Cờ Úp Việt phòng #${onlineRoom.code} trên ${serverUrl}`
-        : `Ván Cờ Úp Việt (${liveGame.log.length} nước) — ${exportMatchJson(liveGame).slice(0, 120)}`;
-    await nativeShare('Cờ Úp Việt Studio', text);
-    showToast('Đã sao chép / chia sẻ liên kết ván cờ!');
+  const handleDownloadJson = () => {
+    const json = exportMatchJson(liveGame);
+    try {
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `co-up-viet-${Date.now()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Đã tải file biên bản JSON xuống máy.');
+    } catch {
+      void nativeShare('Biên bản Cờ Úp Việt', json);
+      showToast('Đã sao chép biên bản JSON.');
+    }
   };
+
+  const handleCopyFen = async () => {
+    const fen = toJieqiFen(liveGame);
+    await nativeShare('Jieqi FEN', fen);
+    showToast(`Đã sao chép Jieqi FEN: ${fen.slice(0, 36)}…`);
+  };
+
+  const handleToggleDarkQuick = () => {
+    const next: ColorMode = colorMode === 'dark' ? 'light' : 'dark';
+    setColorMode(next);
+  };
+
+  const openSetupModal = () => {
+    setDraftMode(playMode === 'hotseat' ? 'hotseat' : 'bot');
+    setDraftBotLevel(botLevel);
+    setDraftRevealMode(revealMode);
+    setDraftSide(humanSide);
+    setSetupOpen(true);
+  };
+
+  const applySetupChoice = () => {
+    if (liveGame.log.length > 0 && !liveGame.over && playMode !== 'online') {
+      setSetupOpen(false);
+      setConfirmNewGameModal(true);
+      return;
+    }
+    setSetupOpen(false);
+    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+  };
+
+  const rulesSection = (
+    <section className="glass-bento card-pad stack-gap" style={{ gap: 8 }}>
+      <h3 style={{ margin: 0 }}>Luật Cờ Úp Chuẩn Việt Nam</h3>
+      <p className="hint-note">
+        <strong>1. Khởi tạo & Đi quân úp:</strong> 2 Tướng đặt ngửa; 30 quân còn lại úp và xáo ngẫu nhiên. Nước đầu của quân úp đi theo vị trí đứng, tới ô đích tự lật ngửa.
+      </p>
+      <p className="hint-note">
+        <strong>2. Sĩ & Tượng sau khi lật:</strong> Quân Sĩ đã lật được phép ra khỏi cung; quân Tượng đã lật được phép qua sông khắp bàn.
+      </p>
+      <p className="hint-note">
+        <strong>3. Quân úp ăn quân úp:</strong> Mọi quân đều có thể ăn quân úp đối phương; quân thực hiện nước ăn nếu đang úp sẽ tự lật lên ngay.
+      </p>
+      <p className="hint-note">
+        <strong>4. Chế độ ăn quân úp:</strong> Chuẩn gồm 2 chế độ <em>Lật quân ăn</em> (mặc định) và <em>Không lật quân ăn</em> (giấu đến hết ván), kèm chế độ Giải đấu <em>Chỉ người ăn thấy</em>.
+      </p>
+      <p className="hint-note">
+        <strong>5. Hòa, Chiếu dai & Đuổi dai:</strong> Hòa nếu hết quân tấn công, hoặc đủ {NO_CAP_LIMIT} lượt (60 nước mỗi bên) không ăn quân, hoặc lặp thế cờ 3 lần. Bên nào chiếu dai hoặc đuổi dai quân không có bảo vệ qua vòng lặp 3 lần sẽ bị xử thua.
+      </p>
+    </section>
+  );
+
+  const pageTitle =
+    navTab === 'play'
+      ? 'Bàn Đấu'
+      : navTab === 'compete'
+        ? 'Thi Đấu & Cờ Thế'
+        : navTab === 'lobby'
+          ? 'Sảnh Online'
+          : navTab === 'vault'
+            ? 'Kho Quà & Cửa Hàng'
+            : 'Hồ Sơ & Hệ Thống';
 
   return (
     <div className={`studio-shell${navTab === 'play' ? ' in-play-mobile' : ''}`}>
@@ -1092,7 +1360,20 @@ export const App: React.FC = () => {
           <div className="rail-crest">將</div>
           <div>
             <div className="rail-title">Cờ Úp Việt</div>
-            <div className="rail-sub">Studio v2.0 · Chuẩn Việt Nam</div>
+            <div className="rail-sub">
+              <span
+                className="dot"
+                style={{
+                  background:
+                    serverStatus === 'online'
+                      ? 'var(--green)'
+                      : serverStatus === 'offline'
+                        ? 'var(--rose)'
+                        : 'var(--muted)',
+                }}
+              />
+              <span>{serverStatus === 'online' ? 'Cloudflare Online' : 'Ngoại tuyến'}</span>
+            </div>
           </div>
         </div>
 
@@ -1104,7 +1385,7 @@ export const App: React.FC = () => {
               className={`rail-btn${navTab === item.id ? ' active' : ''}`}
               onClick={() => setNavTab(item.id)}
             >
-              <span>{item.icon}</span>
+              {item.icon}
               <span>{item.label}</span>
             </button>
           ))}
@@ -1112,8 +1393,14 @@ export const App: React.FC = () => {
 
         <div className="rail-foot">
           <div className="rail-wallet">
-            <span className="currency-chip">🪙 {wallet.coins}</span>
-            <span className="currency-chip">💎 {wallet.gems}</span>
+            <span className="glass-dot-tag">
+              <span className="dot" style={{ background: 'var(--amber)' }} />
+              {wallet.coins} Xu
+            </span>
+            <span className="glass-dot-tag">
+              <span className="dot" style={{ background: 'var(--primary)' }} />
+              {wallet.gems} Ngọc
+            </span>
           </div>
 
           <div
@@ -1127,7 +1414,7 @@ export const App: React.FC = () => {
               name={profile.name}
               color={profile.avatarColor}
               frame={wallet.equipped.avatarFrame}
-              size={36}
+              size={34}
             />
             <div className="rail-profile-meta">
               <span className="rail-profile-name">{profile.name}</span>
@@ -1135,16 +1422,9 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className={`server-pill ${serverStatus}`}>
-            <span className="dot" />
-            <span>
-              {serverStatus === 'online'
-                ? 'Cloudflare Online'
-                : serverStatus === 'offline'
-                  ? 'Chế độ Offline'
-                  : 'Đang kết nối…'}
-            </span>
-          </div>
+          <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
+            v2.1.0 · Liquid Glass
+          </span>
         </div>
       </aside>
 
@@ -1155,58 +1435,161 @@ export const App: React.FC = () => {
           <span>Cờ Úp Việt</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className="currency-chip">🪙 {wallet.coins}</span>
-          <span className="currency-chip">💎 {wallet.gems}</span>
-          <span className={`server-pill ${serverStatus}`} title="Trạng thái máy chủ Cloudflare">
-            <span className="dot" />
+          <span className="glass-dot-tag compact">
+            <span className="dot" style={{ background: 'var(--amber)' }} />
+            {wallet.coins}
           </span>
+          <span className="glass-dot-tag compact">
+            <span className="dot" style={{ background: 'var(--primary)' }} />
+            {wallet.gems}
+          </span>
+          <button
+            type="button"
+            className={`glass-icon-btn${muted ? ' active' : ''}`}
+            aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+            aria-pressed={muted}
+            onClick={() => setMuted((m) => !m)}
+          >
+            {muted ? <IconVolumeOff size={15} /> : <IconVolumeOn size={15} />}
+          </button>
         </div>
       </header>
 
       {/* Main Content Area */}
       <main className="studio-main">
+        {/* Breathing Desktop Topbar (Zero clutter, circular frosted icon buttons) */}
+        <header className="desktop-topbar">
+          <div className="topbar-left">
+            <h1 className="topbar-title">{pageTitle}</h1>
+            <span className="glass-dot-tag">
+              <span className="dot" style={{ background: 'var(--primary)' }} />
+              {modeLabel}
+            </span>
+          </div>
+
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="glass-icon-btn"
+              title={muted ? 'Đang tắt âm thanh — bấm để bật' : 'Đang bật âm thanh — bấm để tắt'}
+              aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+              aria-pressed={muted}
+              onClick={() => setMuted((m) => !m)}
+            >
+              {muted ? <IconVolumeOff size={15} /> : <IconVolumeOn size={15} />}
+            </button>
+            <button
+              type="button"
+              className="glass-icon-btn"
+              title="Độ trong suốt Liquid Glass"
+              aria-label="Điều chỉnh độ trong suốt kính"
+              onClick={() => setGlassPopoverOpen((o) => !o)}
+            >
+              <IconDrop size={15} />
+            </button>
+            <button
+              type="button"
+              className="glass-icon-btn"
+              title={colorMode === 'dark' ? 'Chuyển nền sáng' : 'Chuyển nền tối'}
+              aria-label="Đổi chế độ sáng tối"
+              onClick={handleToggleDarkQuick}
+            >
+              {colorMode === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
+            </button>
+            {playMode === 'puzzle' ? (
+              <button
+                type="button"
+                className="glass-cta"
+                onClick={() => startNewLocalGame('bot')}
+              >
+                Thoát Cờ Thế
+              </button>
+            ) : (
+              <button type="button" className="glass-cta" onClick={openSetupModal}>
+                Thiết lập ván
+              </button>
+            )}
+
+            {glassPopoverOpen && (
+              <div className="glass-modal glass-popover">
+                <div className="section-head" style={{ marginBottom: 2 }}>
+                  <strong style={{ fontSize: 12.5 }}>
+                    Liquid Glass ({Math.round(glassTr * 100)}%)
+                  </strong>
+                  <button
+                    type="button"
+                    className="glass-btn slim"
+                    onClick={() => setGlassPopoverOpen(false)}
+                  >
+                    Xong
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(glassTr * 100)}
+                  onChange={(e) => setGlassTr(Number(e.target.value) / 100)}
+                  aria-label="Thanh trượt độ trong suốt"
+                />
+                <div className="btn-row">
+                  {GLASS_PRESETS.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      className={Math.abs(glassTr - p.val) < 0.03 ? 'glass-cta slim' : 'glass-btn slim'}
+                      onClick={() => setGlassTr(p.val)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </header>
+
         {navTab === 'play' && (
           <div className="play-workspace">
             <section className="board-column">
-              {/* Top Mode & 2D/3D Bar */}
-              <div className="play-head-bar">
-                <button
-                  type="button"
-                  className="mode-chip-btn"
-                  onClick={() => setSetupOpen(true)}
-                >
-                  <span>⚙️</span>
+              {/* Compact Head Controls */}
+              <div className="glass-bento play-head-bar">
+                <button type="button" className="glass-btn slim" onClick={openSetupModal}>
+                  <IconSliders size={14} />
                   <span>{modeLabel}</span>
                 </button>
                 <div className="head-toggles">
                   <button
                     type="button"
-                    className={`pill-toggle${boardView === '3d' ? ' active' : ''}`}
+                    className={boardView === '3d' ? 'glass-cta slim' : 'glass-btn slim'}
                     onClick={() => setBoardView((v) => (v === '2d' ? '3d' : '2d'))}
                   >
                     {boardView === '3d' ? '3D' : '2D'}
                   </button>
                   <button
                     type="button"
-                    className="pill-toggle"
+                    className="glass-icon-btn"
                     onClick={() => setFlipped((f) => !f)}
                     title="Xoay bàn cờ"
+                    aria-label="Xoay bàn cờ"
                   >
-                    ⇅
+                    <IconFlip size={14} />
                   </button>
                   <button
                     type="button"
-                    className="pill-toggle"
+                    className="glass-icon-btn"
                     onClick={() => setMobileSheetOpen(true)}
+                    title="Biên bản & Luật"
+                    aria-label="Mở biên bản và luật cờ"
                   >
-                    📜
+                    <IconBook size={14} />
                   </button>
                 </div>
               </div>
 
               {/* Opponent Strip */}
               <div
-                className={`player-strip${
+                className={`glass-bento player-strip${
                   !displayedGame.over && displayedGame.turn === topSide ? ' active-turn' : ''
                 }`}
               >
@@ -1226,7 +1609,9 @@ export const App: React.FC = () => {
                       {sideName(topSide)} ·{' '}
                       {inCheck(topSide, displayedGame.pieces)
                         ? 'Đang bị chiếu!'
-                        : botThinking && topSide !== humanSide && playMode === 'bot'
+                        : botThinking &&
+                            ((playMode === 'bot' && topSide !== humanSide) ||
+                              (playMode === 'puzzle' && topSide !== activePuzzle.turn))
                           ? 'Đang tính nước…'
                           : displayedGame.turn === topSide && !displayedGame.over
                             ? 'Đến lượt'
@@ -1235,11 +1620,13 @@ export const App: React.FC = () => {
                   </div>
                 </div>
                 <div className="ps-right">
-                  {topInfo.clock !== null && (
-                    <span className={`clock-box${topInfo.clock < 30000 ? ' low' : ''}`}>
-                      {formatClock(topInfo.clock)}
-                    </span>
-                  )}
+                  <span
+                    className={`clock-box${
+                      topInfo.clock !== null && topInfo.clock < 30000 ? ' low' : ''
+                    }`}
+                  >
+                    {topInfo.clock !== null ? formatClock(topInfo.clock) : 'Không giới hạn'}
+                  </span>
                   <span className={`turn-dot ${topSide}`} />
                 </div>
               </div>
@@ -1287,7 +1674,7 @@ export const App: React.FC = () => {
 
               {/* Player Strip */}
               <div
-                className={`player-strip${
+                className={`glass-bento player-strip${
                   !displayedGame.over && displayedGame.turn === bottomSide ? ' active-turn' : ''
                 }`}
               >
@@ -1304,20 +1691,32 @@ export const App: React.FC = () => {
                       <RankBadge elo={bottomInfo.elo} compact />
                     </div>
                     <span className="ps-sub">
-                      {sideName(bottomSide)} · Đã đi {displayedGame.log.length} nước
-                      {puzzleBanner ? ` · ${puzzleBanner}` : ''}
+                      {sideName(bottomSide)} · Đã đi {displayedGame.log.length} nước · Chưa ăn:{' '}
+                      {displayedGame.noCapPlies}/{NO_CAP_LIMIT}
                     </span>
                   </div>
                 </div>
                 <div className="ps-right">
-                  {bottomInfo.clock !== null && (
-                    <span className={`clock-box${bottomInfo.clock < 30000 ? ' low' : ''}`}>
-                      {formatClock(bottomInfo.clock)}
-                    </span>
-                  )}
+                  <span
+                    className={`clock-box${
+                      bottomInfo.clock !== null && bottomInfo.clock < 30000 ? ' low' : ''
+                    }`}
+                  >
+                    {bottomInfo.clock !== null ? formatClock(bottomInfo.clock) : 'Không giới hạn'}
+                  </span>
                   <span className={`turn-dot ${bottomSide}`} />
                 </div>
               </div>
+
+              {/* Active Hint or Puzzle Guidance Line */}
+              {(hintMessage || puzzleBanner) && (
+                <div className="glass-bento strip-row" style={{ width: '100%', maxWidth: 550 }}>
+                  <div className="strip-item">
+                    <span className="dot" style={{ background: 'var(--green)' }} />
+                    <span>{hintMessage ?? puzzleBanner}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Replay Scrubber */}
               <ReplayBar
@@ -1333,29 +1732,46 @@ export const App: React.FC = () => {
                     <>
                       <button
                         type="button"
-                        className="btn primary"
-                        onClick={() => startNewLocalGame(playMode === 'puzzle' ? 'bot' : playMode)}
+                        className="glass-cta"
+                        onClick={() =>
+                          playMode === 'puzzle'
+                            ? startPuzzle(activePuzzle)
+                            : startNewLocalGame(playMode)
+                        }
                       >
-                        Ván mới
+                        {playMode === 'puzzle' ? 'Giải lại' : 'Ván mới'}
                       </button>
+                      {playMode === 'puzzle' && (
+                        <button
+                          type="button"
+                          className="glass-btn"
+                          onClick={() => startNewLocalGame('bot')}
+                        >
+                          Thoát Cờ Thế
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn"
+                        className="glass-btn"
                         disabled={undoStack.length === 0 || botThinking}
                         onClick={() => {
                           const steps =
-                            playMode === 'bot' ? Math.min(2, undoStack.length) : 1;
+                            playMode === 'bot' || playMode === 'puzzle'
+                              ? Math.min(2, undoStack.length)
+                              : 1;
                           const prev = undoStack[undoStack.length - steps];
                           setUndoStack((s) => s.slice(0, s.length - steps));
                           setLocalGame(prev);
                           setSelectedId(null);
                           setLegalMoves([]);
+                          setHintMove(null);
+                          setHintMessage(null);
                           setViewPly(null);
                         }}
                       >
                         Đi lại
                       </button>
-                      <button type="button" className="btn" onClick={() => void handleHint()}>
+                      <button type="button" className="glass-btn" onClick={() => void handleHint()}>
                         Gợi ý
                       </button>
                     </>
@@ -1363,7 +1779,7 @@ export const App: React.FC = () => {
                     <>
                       <button
                         type="button"
-                        className="btn"
+                        className="glass-btn"
                         disabled={!onlineRoom || onlineRoom.status !== 'playing'}
                         onClick={() =>
                           roomWsRef.current?.send(JSON.stringify({ type: 'offer_draw' }))
@@ -1373,7 +1789,7 @@ export const App: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        className="btn"
+                        className="glass-btn"
                         disabled={!onlineRoom || onlineRoom.status !== 'playing'}
                         onClick={() =>
                           roomWsRef.current?.send(JSON.stringify({ type: 'resign' }))
@@ -1381,7 +1797,7 @@ export const App: React.FC = () => {
                       >
                         Nhận thua
                       </button>
-                      <button type="button" className="btn" onClick={leaveOnlineRoom}>
+                      <button type="button" className="glass-btn" onClick={leaveOnlineRoom}>
                         Rời phòng
                       </button>
                     </>
@@ -1392,7 +1808,7 @@ export const App: React.FC = () => {
                   {onlineRoom?.drawOfferBy && onlineRoom.drawOfferBy !== onlineRoom.yourSeat && (
                     <button
                       type="button"
-                      className="btn primary"
+                      className="glass-cta"
                       onClick={() =>
                         roomWsRef.current?.send(
                           JSON.stringify({ type: 'respond_draw', accept: true }),
@@ -1402,8 +1818,11 @@ export const App: React.FC = () => {
                       Chấp nhận hòa
                     </button>
                   )}
-                  <button type="button" className="btn" onClick={() => void handleShare()}>
-                    Chia sẻ
+                  <button type="button" className="glass-btn" onClick={() => void handleCopyFen()}>
+                    Sao chép FEN
+                  </button>
+                  <button type="button" className="glass-btn" onClick={handleDownloadJson}>
+                    Tải JSON
                   </button>
                 </div>
               </div>
@@ -1417,7 +1836,7 @@ export const App: React.FC = () => {
                   className={`seg-btn${inspectorTab === 'pieces' ? ' active' : ''}`}
                   onClick={() => setInspectorTab('pieces')}
                 >
-                  Quân lật & Đã ăn
+                  Quân lật
                 </button>
                 <button
                   type="button"
@@ -1426,9 +1845,16 @@ export const App: React.FC = () => {
                 >
                   Biên bản ({liveGame.log.length})
                 </button>
+                <button
+                  type="button"
+                  className={`seg-btn${inspectorTab === 'rules' ? ' active' : ''}`}
+                  onClick={() => setInspectorTab('rules')}
+                >
+                  Luật
+                </button>
               </div>
 
-              {inspectorTab === 'pieces' ? (
+              {inspectorTab === 'pieces' && (
                 <>
                   <SidePanel
                     side={topSide}
@@ -1443,14 +1869,16 @@ export const App: React.FC = () => {
                     viewer={activeViewer}
                   />
                 </>
-              ) : (
-                <section className="card">
+              )}
+
+              {inspectorTab === 'log' && (
+                <section className="glass-bento card-pad">
                   <div className="section-head">
-                    <h3>Biên bản nước đi</h3>
+                    <h3>Biên bản (thứ tự thời gian)</h3>
                     {isReplaying && (
                       <button
                         type="button"
-                        className="btn slim"
+                        className="glass-btn slim"
                         onClick={() => setViewPly(null)}
                       >
                         Về hiện tại
@@ -1467,17 +1895,23 @@ export const App: React.FC = () => {
                           className={`log-row${viewPly === m.ply ? ' active' : ''}`}
                           onClick={() => setViewPly(m.ply)}
                         >
-                          <span>
-                            #{m.ply} · {m.side === 'red' ? 'Đỏ' : 'Đen'}
+                          <span style={{ color: 'var(--muted)', fontSize: 11 }}>
+                            Nước #{m.ply} · {sideName(m.side)}
                           </span>
-                          <strong>{m.text}</strong>
+                          <strong>{formatMoveForPerspective(m, flipped)}</strong>
                         </div>
                       ))
                     )}
                   </div>
 
                   {playMode === 'online' && onlineRoom && (
-                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+                    <div
+                      style={{
+                        marginTop: 12,
+                        paddingTop: 10,
+                        borderTop: '0.5px solid var(--line)',
+                      }}
+                    >
                       <p className="hint-note" style={{ marginBottom: 6 }}>
                         Trò chuyện phòng #{onlineRoom.code}
                       </p>
@@ -1495,26 +1929,26 @@ export const App: React.FC = () => {
                           </button>
                         ))}
                       </div>
-                      <div className="btn-row">
-                        <input
-                          className="input-box"
-                          value={chatInput}
-                          placeholder="Nhắn với đối thủ…"
-                          onChange={(e) => setChatInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && chatInput.trim()) {
-                              roomWsRef.current?.send(
-                                JSON.stringify({ type: 'chat', text: chatInput.trim() }),
-                              );
-                              setChatInput('');
-                            }
-                          }}
-                        />
-                      </div>
+                      <input
+                        className="glass-input input-box"
+                        value={chatInput}
+                        placeholder="Nhắn với đối thủ…"
+                        onChange={(e) => setChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && chatInput.trim()) {
+                            roomWsRef.current?.send(
+                              JSON.stringify({ type: 'chat', text: chatInput.trim() }),
+                            );
+                            setChatInput('');
+                          }
+                        }}
+                      />
                     </div>
                   )}
                 </section>
               )}
+
+              {inspectorTab === 'rules' && rulesSection}
             </aside>
           </div>
         )}
@@ -1526,6 +1960,7 @@ export const App: React.FC = () => {
             leaderboard={leaderboard}
             recentMatches={recentMatches}
             solvedPuzzles={solvedPuzzles}
+            serverStatus={serverStatus}
             onRefresh={() => void refreshCompeteData()}
             onJoinTournament={(id) => void handleJoinTournament(id)}
             onPlayTournament={(id) => void handlePlayTournament(id)}
@@ -1535,18 +1970,17 @@ export const App: React.FC = () => {
 
         {navTab === 'lobby' && (
           <div className="page-section stack-gap">
-            <div className="grid-2">
-              <section className="card controls">
-                <h2>Ghép trận & Tạo phòng</h2>
+            <div className="bento-main">
+              <section className="glass-bento card-pad controls">
+                <h2>Ghép Trận & Tạo Phòng Online</h2>
                 <p className="hint-note">
                   Chơi cờ úp thời gian thực qua WebSocket Durable Objects trên Cloudflare.
                 </p>
 
-                <label className="hint-note">
+                <label className="field-label">
                   Đồng hồ:
                   <select
-                    className="input-box"
-                    style={{ marginTop: 4 }}
+                    className="glass-input input-box"
                     value={timeControl}
                     onChange={(e) => setTimeControl(e.target.value as TimeControlId)}
                   >
@@ -1558,17 +1992,16 @@ export const App: React.FC = () => {
                   </select>
                 </label>
 
-                <label className="hint-note">
-                  Luật lật quân:
+                <label className="field-label">
+                  Luật ăn quân úp:
                   <select
-                    className="input-box"
-                    style={{ marginTop: 4 }}
+                    className="glass-input input-box"
                     value={revealMode}
                     onChange={(e) => setRevealMode(e.target.value as RevealMode)}
                   >
-                    <option value="flip">Lật ngay khi đi</option>
-                    <option value="capturer">Chỉ người ăn biết quân úp</option>
-                    <option value="hide">Úp kín suốt ván</option>
+                    <option value="flip">Lật quân ăn (Mặc định)</option>
+                    <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
+                    <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
                   </select>
                 </label>
 
@@ -1581,57 +2014,67 @@ export const App: React.FC = () => {
                   Hiện phòng công khai ngoài sảnh
                 </label>
 
-                <div className="btn-row" style={{ marginTop: 6 }}>
+                <div className="btn-row" style={{ marginTop: 4 }}>
                   <button
                     type="button"
-                    className="btn primary"
+                    className="glass-cta"
                     disabled={matchmakeState === 'searching'}
                     onClick={() => void handleQuickMatchmake()}
                   >
-                    {matchmakeState === 'searching' ? 'Đang tìm đối thủ…' : '⚡ Tự ghép nhanh'}
+                    {matchmakeState === 'searching' ? 'Đang tìm đối thủ…' : 'Tự ghép nhanh'}
                   </button>
                   <button
                     type="button"
-                    className="btn"
+                    className="glass-btn"
                     onClick={() => void handleCreateRoom()}
                   >
-                    + Tạo phòng mới
+                    Tạo phòng mới
                   </button>
                 </div>
 
-                <div className="btn-row" style={{ marginTop: 6 }}>
+                <div className="btn-row" style={{ marginTop: 4 }}>
                   <input
-                    className="input-box"
+                    className="glass-input input-box"
                     style={{ flex: 1 }}
                     value={joinCode}
                     placeholder="Nhập mã phòng (VD: CUP888)…"
-                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      setJoinError(null);
+                      setJoinCode(e.target.value.toUpperCase());
+                    }}
                   />
                   <button
                     type="button"
-                    className="btn primary"
-                    onClick={() => connectToRoom(joinCode)}
+                    className="glass-cta"
+                    onClick={() => void connectToRoom(joinCode)}
                   >
-                    Vào
+                    Vào phòng
                   </button>
                 </div>
+                {joinError && (
+                  <p className="hint-note" style={{ color: 'var(--rose)' }}>
+                    {joinError}
+                  </p>
+                )}
               </section>
 
-              <section className="card">
+              <section className="glass-bento card-pad">
                 <div className="section-head">
-                  <h2>Phòng đang mở ({publicRooms.length})</h2>
+                  <h3>Phòng Đang Mở ({publicRooms.length})</h3>
                   <button
                     type="button"
-                    className="btn slim"
+                    className="glass-btn slim"
                     onClick={() => void refreshLobbyRooms()}
                   >
                     Làm mới
                   </button>
                 </div>
                 {publicRooms.length === 0 ? (
-                  <p className="hint-note">
-                    Chưa có phòng chờ — hãy bấm "Tạo phòng mới" hoặc "Tự ghép nhanh".
-                  </p>
+                  <div className="empty-state">
+                    <p className="hint-note">
+                      Hiện chưa có phòng công khai đang chờ — bấm "Tạo phòng mới" hoặc "Tự ghép nhanh" để bắt đầu.
+                    </p>
+                  </div>
                 ) : (
                   <div className="room-list">
                     {publicRooms.map((r) => (
@@ -1645,9 +2088,9 @@ export const App: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          className="btn primary slim"
+                          className="glass-cta slim"
                           onClick={() =>
-                            connectToRoom(r.code, r.playersCount >= 2 ? 'spectator' : 'auto')
+                            void connectToRoom(r.code, r.playersCount >= 2 ? 'spectator' : 'auto')
                           }
                         >
                           {r.playersCount >= 2 ? 'Xem' : 'Vào đấu'}
@@ -1671,6 +2114,7 @@ export const App: React.FC = () => {
             onOpenChest={() => void handleOpenChest()}
             onBuyItem={(id) => void handleBuyItem(id)}
             onEquipItem={(slot, id) => void handleEquipItem(slot, id)}
+            onActivatePlan={(id) => void handleActivatePlan(id)}
           />
         )}
 
@@ -1680,8 +2124,10 @@ export const App: React.FC = () => {
             wallet={wallet}
             serverUrl={serverUrl}
             serverStatus={serverStatus}
+            serverLatencyMs={serverLatencyMs}
             boardView={boardView}
             colorMode={colorMode}
+            glassTr={glassTr}
             showViSub={showViSub}
             showEvalBar={showEvalBar}
             muted={muted}
@@ -1689,16 +2135,19 @@ export const App: React.FC = () => {
               const next = { ...profile, name };
               setProfile(next);
               localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
-              void syncWithBackend(serverUrl, next);
-              showToast('Đã cập nhật tên kỳ thủ!');
+              void syncWithBackend(serverUrl, next).catch(() => {});
+              showToast('Đã cập nhật tên kỳ thủ.');
             }}
-            onSaveServerUrl={(url) => {
+            onLoginAccount={handleLoginAccount}
+            onSaveServerUrl={async (url) => {
               const nextUrl = setSavedServerUrl(url);
               setServerUrl(nextUrl);
-              showToast(`Đã chuyển máy chủ tới ${nextUrl}`);
+              await syncWithBackend(nextUrl, profile);
+              showToast(`Đã kết nối tới ${nextUrl}`);
             }}
             onChangeBoardView={setBoardView}
             onChangeColorMode={setColorMode}
+            onChangeGlassTr={setGlassTr}
             onToggleViSub={setShowViSub}
             onToggleEvalBar={setShowEvalBar}
             onToggleMuted={setMuted}
@@ -1715,7 +2164,7 @@ export const App: React.FC = () => {
             className={`mb-btn${navTab === item.id ? ' active' : ''}`}
             onClick={() => setNavTab(item.id)}
           >
-            <span className="mb-ico">{item.icon}</span>
+            {item.icon}
             <span>{item.label}</span>
           </button>
         ))}
@@ -1724,10 +2173,10 @@ export const App: React.FC = () => {
       {/* Setup / Mode Switch Modal */}
       {setupOpen && (
         <div className="modal-backdrop" onClick={() => setSetupOpen(false)}>
-          <div className="modal-card controls" onClick={(e) => e.stopPropagation()}>
+          <div className="glass-modal modal-card controls" onClick={(e) => e.stopPropagation()}>
             <div className="section-head">
               <h3>Thiết lập bàn đấu</h3>
-              <button type="button" className="btn slim" onClick={() => setSetupOpen(false)}>
+              <button type="button" className="glass-btn slim" onClick={() => setSetupOpen(false)}>
                 Đóng
               </button>
             </div>
@@ -1735,29 +2184,28 @@ export const App: React.FC = () => {
             <div className="seg-bar">
               <button
                 type="button"
-                className={`seg-btn${playMode === 'bot' ? ' active' : ''}`}
-                onClick={() => setPlayMode('bot')}
+                className={`seg-btn${draftMode === 'bot' ? ' active' : ''}`}
+                onClick={() => setDraftMode('bot')}
               >
-                🤖 Đấu Bot
+                Đấu Bot
               </button>
               <button
                 type="button"
-                className={`seg-btn${playMode === 'hotseat' ? ' active' : ''}`}
-                onClick={() => setPlayMode('hotseat')}
+                className={`seg-btn${draftMode === 'hotseat' ? ' active' : ''}`}
+                onClick={() => setDraftMode('hotseat')}
               >
-                🤝 2 Người
+                2 Người
               </button>
             </div>
 
-            {playMode === 'bot' && (
+            {draftMode === 'bot' && (
               <>
-                <label className="hint-note">
+                <label className="field-label">
                   Độ khó AI:
                   <select
-                    className="input-box"
-                    style={{ marginTop: 4 }}
-                    value={botLevel}
-                    onChange={(e) => setBotLevel(e.target.value as BotLevel)}
+                    className="glass-input input-box"
+                    value={draftBotLevel}
+                    onChange={(e) => setDraftBotLevel(e.target.value as BotLevel)}
                   >
                     <option value="easy">Dễ (Tập sự)</option>
                     <option value="medium">Vừa (Chuẩn)</option>
@@ -1766,13 +2214,12 @@ export const App: React.FC = () => {
                   </select>
                 </label>
 
-                <label className="hint-note">
+                <label className="field-label">
                   Cầm quân:
                   <select
-                    className="input-box"
-                    style={{ marginTop: 4 }}
-                    value={humanSide}
-                    onChange={(e) => setHumanSide(e.target.value as Side)}
+                    className="glass-input input-box"
+                    value={draftSide}
+                    onChange={(e) => setDraftSide(e.target.value as Side)}
                   >
                     <option value="red">Đỏ (Đi trước)</option>
                     <option value="black">Đen (Đi sau)</option>
@@ -1781,30 +2228,53 @@ export const App: React.FC = () => {
               </>
             )}
 
-            <label className="hint-note">
-              Chế độ lật quân:
+            <label className="field-label">
+              Chế độ ăn quân úp:
               <select
-                className="input-box"
-                style={{ marginTop: 4 }}
-                value={revealMode}
-                onChange={(e) => setRevealMode(e.target.value as RevealMode)}
+                className="glass-input input-box"
+                value={draftRevealMode}
+                onChange={(e) => setDraftRevealMode(e.target.value as RevealMode)}
               >
-                <option value="flip">Lật ngay khi rời vị trí úp</option>
-                <option value="capturer">Chỉ người ăn biết quân úp đã bắt</option>
-                <option value="hide">Ẩn kín quân úp bị ăn</option>
+                <option value="flip">Lật quân ăn (Mặc định)</option>
+                <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
+                <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
               </select>
             </label>
 
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => {
-                startNewLocalGame(playMode === 'hotseat' ? 'hotseat' : 'bot', revealMode, humanSide);
-                setSetupOpen(false);
-              }}
-            >
+            <button type="button" className="glass-cta" onClick={applySetupChoice}>
               Áp dụng & Bắt đầu ván mới
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Guard Against Mid-Game Mode/Rule Wipe */}
+      {confirmNewGameModal && (
+        <div className="modal-backdrop" onClick={() => setConfirmNewGameModal(false)}>
+          <div className="glass-modal modal-card controls" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0 }}>Bắt đầu ván mới?</h3>
+            <p className="hint-note">
+              Ván hiện tại đang có {liveGame.log.length} nước đi. Xác nhận đổi chế độ hoặc luật ăn quân úp sẽ tạo ván cờ mới.
+            </p>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="glass-cta"
+                onClick={() => {
+                  setConfirmNewGameModal(false);
+                  startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+                }}
+              >
+                Xác nhận ván mới
+              </button>
+              <button
+                type="button"
+                className="glass-btn"
+                onClick={() => setConfirmNewGameModal(false)}
+              >
+                Giữ nguyên ván hiện tại
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1812,12 +2282,15 @@ export const App: React.FC = () => {
       {/* Mobile Inspector Modal (Biên bản / Quân / Luật) */}
       {mobileSheetOpen && (
         <div className="modal-backdrop" onClick={() => setMobileSheetOpen(false)}>
-          <div className="modal-card stack-gap" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="glass-modal modal-card stack-gap"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="section-head">
-              <h3>Chi tiết ván cờ</h3>
+              <h3>Chi tiết ván cờ & Luật</h3>
               <button
                 type="button"
-                className="btn slim"
+                className="glass-btn slim"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 Đóng
@@ -1835,24 +2308,31 @@ export const App: React.FC = () => {
               game={displayedGame}
               viewer={activeViewer}
             />
-            <section className="card">
+            <section className="glass-bento card-pad">
               <h3>Biên bản ({liveGame.log.length} nước)</h3>
               <div className="log-list" style={{ marginTop: 8 }}>
-                {liveGame.log.map((m) => (
-                  <div
-                    key={m.ply}
-                    className={`log-row${viewPly === m.ply ? ' active' : ''}`}
-                    onClick={() => {
-                      setViewPly(m.ply);
-                      setMobileSheetOpen(false);
-                    }}
-                  >
-                    <span>#{m.ply}</span>
-                    <strong>{m.text}</strong>
-                  </div>
-                ))}
+                {liveGame.log.length === 0 ? (
+                  <p className="hint-note">Chưa có nước đi nào.</p>
+                ) : (
+                  liveGame.log.map((m) => (
+                    <div
+                      key={m.ply}
+                      className={`log-row${viewPly === m.ply ? ' active' : ''}`}
+                      onClick={() => {
+                        setViewPly(m.ply);
+                        setMobileSheetOpen(false);
+                      }}
+                    >
+                      <span style={{ color: 'var(--muted)', fontSize: 11 }}>
+                        Nước #{m.ply} · {sideName(m.side)}
+                      </span>
+                      <strong>{formatMoveForPerspective(m, flipped)}</strong>
+                    </div>
+                  ))
+                )}
               </div>
             </section>
+            {rulesSection}
           </div>
         </div>
       )}

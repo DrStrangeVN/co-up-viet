@@ -3,17 +3,34 @@ import SwiftUI
 @main
 struct CoUpVietApp: App {
     @StateObject private var controller = CoUpWebController()
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some Scene {
         WindowGroup("Cờ Úp Việt") {
-            CoUpWebView(controller: controller)
+            ZStack {
                 #if os(macOS)
-                .frame(minWidth: 900, minHeight: 720)
-                #endif
+                LiquidGlassBackground(
+                    isLight: colorScheme == .light,
+                    transparency: 0.56,
+                    reduceTransparency: reduceTransparency
+                )
                 .ignoresSafeArea()
+                #endif
+
+                CoUpWebView(controller: controller)
+                    .ignoresSafeArea()
+            }
+            #if os(macOS)
+            .frame(minWidth: 900, minHeight: 720)
+            .onAppear {
+                configureLiquidGlassWindow()
+            }
+            #endif
         }
         #if os(macOS)
-        .defaultSize(width: 1180, height: 840)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1220, height: 840)
         .commands {
             CommandMenu("Bàn Cờ") {
                 Button("Ván mới") {

@@ -13,9 +13,58 @@ export interface ShopItem {
   description: string;
   currency: 'coins' | 'gems';
   price: number;
+  priceVnd?: number;
+  tierLabel?: string;
   rarity: Rarity;
   swatches: [string, string, string];
 }
+
+export interface ProPlanSpec {
+  id: 'pro-monthly' | 'pro-yearly' | 'ad-free';
+  name: string;
+  priceLabel: string;
+  priceVnd: number;
+  badge: string;
+  perks: string[];
+}
+
+export const PRO_PLANS: ProPlanSpec[] = [
+  {
+    id: 'pro-monthly',
+    name: 'Gói Pro Tháng',
+    priceLabel: '29.000đ / tháng',
+    priceVnd: 29000,
+    badge: 'Linh hoạt',
+    perks: [
+      'Không quảng cáo toàn bộ trận đấu',
+      'Không giới hạn phân tích thế trận công khai & replay',
+      'Ưu tiên tham gia đủ 3 giải Swiss 12:00 · 19:00 · 21:00',
+    ],
+  },
+  {
+    id: 'pro-yearly',
+    name: 'Gói Pro Năm',
+    priceLabel: '290.000đ / năm',
+    priceVnd: 290000,
+    badge: 'Tặng 2 tháng',
+    perks: [
+      'Đầy đủ quyền lợi Pro suốt 12 tháng',
+      'Tiết kiệm 58.000đ so với gói tháng',
+      'Tặng kèm khung Rồng Vàng độc quyền',
+    ],
+  },
+  {
+    id: 'ad-free',
+    name: 'Gỡ Quảng Cáo Vĩnh Viễn',
+    priceLabel: '29.000đ / trả 1 lần',
+    priceVnd: 29000,
+    badge: 'Trọn đời',
+    perks: [
+      'Loại bỏ quảng cáo giữa ván vĩnh viễn trên mọi thiết bị',
+      'Đồng bộ quyền lợi theo tài khoản đăng nhập',
+    ],
+  },
+];
 
 export interface EquippedCosmetics {
   boardSkin: BoardSkinId;
@@ -37,6 +86,9 @@ export interface QuestProgressItem {
 
 export interface WalletState {
   playerId: string;
+  accountName?: string | null;
+  proPlan?: 'none' | 'monthly' | 'yearly';
+  adFree?: boolean;
   coins: number;
   gems: number;
   checkinStreak: number;
@@ -77,9 +129,11 @@ export const SHOP_CATALOG: ShopItem[] = [
     id: 'classic-wood',
     slot: 'boardSkin',
     name: 'Gỗ Hương Cổ Điển',
-    description: 'Mặt bàn gỗ hương ấm áp chuẩn bản mẫu sơn mài Việt Nam.',
+    description: 'Mặt bàn gỗ hương ấm áp chuẩn sơn mài truyền thống Việt Nam.',
     currency: 'coins',
     price: 0,
+    priceVnd: 0,
+    tierLabel: 'Mặc định',
     rarity: 'Phổ thông',
     swatches: ['#eccf95', '#7c4a1e', '#5f3a0e'],
   },
@@ -87,9 +141,11 @@ export const SHOP_CATALOG: ShopItem[] = [
     id: 'zen-bamboo',
     slot: 'boardSkin',
     name: 'Trúc Lâm Thiền Đạo',
-    description: 'Mặt bàn tre sáng thanh tịnh phong cách Ziga tối giản.',
+    description: 'Mặt bàn tre sáng thanh tịnh tinh giản kiểu thiền.',
     currency: 'coins',
     price: 350,
+    priceVnd: 19000,
+    tierLabel: 'Hạng sang · 19.000đ',
     rarity: 'Hiếm',
     swatches: ['#e8dec0', '#5b6b4c', '#3c4932'],
   },
@@ -97,9 +153,11 @@ export const SHOP_CATALOG: ShopItem[] = [
     id: 'jade-marble',
     slot: 'boardSkin',
     name: 'Ngọc Bích Vân Mây',
-    description: 'Đá ngọc bích xanh ngọc dịu mắt khi đấu dài lâu.',
+    description: 'Đá ngọc bích xanh dịu mắt thiết kế riêng cho trận đấu dài.',
     currency: 'coins',
-    price: 650,
+    price: 550,
+    priceVnd: 19000,
+    tierLabel: 'Hạng sang · 19.000đ',
     rarity: 'Sử thi',
     swatches: ['#cce0d5', '#275948', '#1b4034'],
   },
@@ -107,9 +165,11 @@ export const SHOP_CATALOG: ShopItem[] = [
     id: 'royal-lacquer',
     slot: 'boardSkin',
     name: 'Sơn Mài Hoàng Kim',
-    description: 'Mặt gỗ mun khảm viền vàng ròng sang trọng bậc Kỳ Vương.',
+    description: 'Mặt gỗ mun khảm viền vàng ròng đẳng cấp cao cấp nhất.',
     currency: 'gems',
     price: 25,
+    priceVnd: 29000,
+    tierLabel: 'Cao cấp nhất · 29.000đ',
     rarity: 'Truyền thuyết',
     swatches: ['#38281d', '#c9962e', '#eccf95'],
   },
@@ -119,93 +179,111 @@ export const SHOP_CATALOG: ShopItem[] = [
     id: 'ivory-classic',
     slot: 'pieceSkin',
     name: 'Ngà Chạm Khắc',
-    description: 'Quân cờ ngà truyền thống khắc chữ Hán sâu sắc nét.',
+    description: 'Bộ quân cờ ngà truyền thống chữ Hán khắc sâu sắc nét.',
     currency: 'coins',
     price: 0,
+    priceVnd: 0,
+    tierLabel: 'Mặc định',
     rarity: 'Phổ thông',
     swatches: ['#fffef8', '#ecd9ae', '#8c2716'],
   },
   {
     id: 'jade-carved',
     slot: 'pieceSkin',
-    name: 'Bạch Ngọc Khắc Vàng',
-    description: 'Quân cờ ngọc trắng ánh lục bảo mát tay, viền chạm nổi.',
+    name: 'Bạch Ngọc Luxury',
+    description: 'Bộ quân ngọc trắng ánh lục bảo chế tác tinh xảo.',
     currency: 'coins',
     price: 450,
+    priceVnd: 19000,
+    tierLabel: 'Luxury · 19.000đ',
     rarity: 'Hiếm',
     swatches: ['#f1fbf6', '#bfe2cf', '#1b5e43'],
   },
   {
     id: 'rosewood-gold',
     slot: 'pieceSkin',
-    name: 'Trắc Đỏ Khảm Kim',
-    description: 'Gỗ trắc đỏ thẫm khắc nhũ vàng rực rỡ trên bàn 3D.',
+    name: 'Trắc Đỏ Khảm Kim Luxury',
+    description: 'Gỗ trắc đỏ thẫm khảm chữ nhũ vàng nổi khối 3D.',
     currency: 'coins',
-    price: 800,
+    price: 750,
+    priceVnd: 19000,
+    tierLabel: 'Luxury · 19.000đ',
     rarity: 'Sử thi',
     swatches: ['#632016', '#3c110b', '#f5ce70'],
   },
   {
     id: 'obsidian-gold',
     slot: 'pieceSkin',
-    name: 'Hắc Diện Thạch Hoàng Gia',
-    description: 'Đá đen bóng kết hợp chữ khắc vàng kim chuẩn Kỳ Thánh.',
+    name: 'Hắc Diện Thạch Luxury',
+    description: 'Đá obsidian đen bóng viền khắc vàng kim chuẩn giải đấu.',
     currency: 'gems',
-    price: 30,
+    price: 20,
+    priceVnd: 19000,
+    tierLabel: 'Luxury · 19.000đ',
     rarity: 'Truyền thuyết',
     swatches: ['#2b2623', '#151210', '#ffd269'],
   },
 
-  // Avatar Frames
+  // Mascot Avatar Badges (Zero chess-piece icons)
   {
     id: 'none',
     slot: 'avatarFrame',
-    name: 'Khung Cơ Bản',
-    description: 'Viền ảnh đại diện tối giản.',
+    name: 'Huy Hiệu Tối Giản',
+    description: 'Khung đại diện tối giản chuẩn Liquid Glass.',
     currency: 'coins',
     price: 0,
+    priceVnd: 0,
+    tierLabel: 'Mặc định',
     rarity: 'Phổ thông',
-    swatches: ['#b33724', '#e2d3b6', '#75644e'],
+    swatches: ['#2f66c2', '#e2e6ec', '#475060'],
   },
   {
     id: 'bronze-ring',
     slot: 'avatarFrame',
-    name: 'Trống Đồng Cổ',
-    description: 'Viền đồng hun cổ điển mang họa tiết văn hóa Việt.',
+    name: 'Linh Vật Lân Ngọc',
+    description: 'Huy hiệu Kỳ Lân đồng cổ trang trí bên ảnh đại diện.',
     currency: 'coins',
-    price: 250,
+    price: 300,
+    priceVnd: 19000,
+    tierLabel: 'Linh vật · 19.000đ',
     rarity: 'Hiếm',
     swatches: ['#b87333', '#7a491c', '#f2cd72'],
   },
   {
     id: 'jade-lotus',
     slot: 'avatarFrame',
-    name: 'Liên Hoa Ngọc',
-    description: 'Hào quang xanh ngọc thanh khiết.',
+    name: 'Linh Vật Phượng Ngọc',
+    description: 'Huy hiệu Phượng Hoàng ngọc bích thanh cao.',
     currency: 'coins',
     price: 550,
+    priceVnd: 19000,
+    tierLabel: 'Linh vật · 19.000đ',
     rarity: 'Sử thi',
     swatches: ['#2e8b57', '#8ce0b3', '#184d30'],
   },
   {
     id: 'gold-dragon',
     slot: 'avatarFrame',
-    name: 'Hoàng Long Triều Đình',
-    description: 'Viền vàng ròng lấp lánh dành cho cao thủ đấu trường.',
+    name: 'Linh Vật Hoàng Long',
+    description: 'Huy hiệu Rồng Vàng biểu trưng đẳng cấp đấu trường.',
     currency: 'gems',
     price: 20,
+    priceVnd: 19000,
+    tierLabel: 'Linh vật · 19.000đ',
     rarity: 'Sử thi',
     swatches: ['#ffd700', '#c9962e', '#8c2716'],
   },
   {
     id: 'ky-thanh-aura',
     slot: 'avatarFrame',
-    name: 'Hào Quang Kỳ Thánh',
-    description: 'Vầng sáng đỏ-vàng chuyển sắc đẳng cấp đỉnh cao.',
+    name: 'Linh Vật Hổ Bạch Kim',
+    description: 'Huy hiệu Bạch Hổ vương giả dành riêng cho Kỳ Thánh.',
     currency: 'gems',
-    price: 45,
+    price: 20,
+    priceVnd: 19000,
+    tierLabel: 'Linh vật · 19.000đ',
     rarity: 'Truyền thuyết',
-    swatches: ['#ff4e33', '#ffd700', '#8c2716'],
+    swatches: ['#e5e7eb', '#d49617', '#1d2430'],
   },
 
   // Capture Effects

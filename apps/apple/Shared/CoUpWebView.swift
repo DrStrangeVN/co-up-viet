@@ -5,6 +5,46 @@ import WebKit
 import UIKit
 #elseif os(macOS)
 import AppKit
+
+/// Behind-window macOS HUD vibrancy matching Apple Liquid Glass standard.
+struct LiquidGlassBackground: NSViewRepresentable {
+    let isLight: Bool
+    let transparency: Double
+    let reduceTransparency: Bool
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.blendingMode = .behindWindow
+        v.state = .active
+        apply(to: v)
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        apply(to: nsView)
+    }
+
+    private func apply(to view: NSVisualEffectView) {
+        view.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+        view.state = .active
+        if reduceTransparency || transparency <= 0.04 {
+            view.material = isLight ? .windowBackground : .underWindowBackground
+        } else {
+            view.material = .hudWindow
+        }
+    }
+}
+
+@MainActor
+func configureLiquidGlassWindow() {
+    for win in NSApp.windows {
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
+        win.styleMask.insert(.fullSizeContentView)
+    }
+}
 #endif
 
 @MainActor
@@ -78,6 +118,12 @@ struct CoUpWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(WebBundleSchemeHandler(), forURLScheme: "coup")
         config.userContentController.add(controller, name: "coUpNative")
+        let platformScript = WKUserScript(
+            source: "document.documentElement.classList.add('is-macos');",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(platformScript)
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -99,6 +145,12 @@ struct CoUpWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(WebBundleSchemeHandler(), forURLScheme: "coup")
         config.userContentController.add(controller, name: "coUpNative")
+        let platformScript = WKUserScript(
+            source: "document.documentElement.classList.add('is-ios');",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(platformScript)
         config.allowsInlineMediaPlayback = true
 
         let webView = WKWebView(frame: .zero, configuration: config)

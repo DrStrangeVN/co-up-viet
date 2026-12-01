@@ -75,6 +75,7 @@ export interface GameState {
   posHistory: string[];
   plyChecks: boolean[];
   plyMovers: Side[];
+  plyChasedTargets?: string[][];
 }
 
 export interface SanitizedGameState extends GameState {

@@ -64,6 +64,19 @@ app.get('/api/rooms', async (c) => {
   return c.json({ rooms });
 });
 
+app.get('/api/rooms/:code', async (c) => {
+  const code = c.req.param('code').trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,10}$/.test(code)) {
+    return c.json({ error: 'Mã phòng phải gồm 4-10 ký tự chữ/số.' }, 400);
+  }
+  const roomStub = c.env.GAME_ROOM.getByName(code);
+  const summary = await roomStub.getSummary();
+  if (!summary) {
+    return c.json({ error: `Không tìm thấy phòng #${code} hoặc phòng đã hết hạn.` }, 404);
+  }
+  return c.json({ room: summary });
+});
+
 app.post('/api/rooms', async (c) => {
   const body = (await c.req.json()) as {
     hostName?: string;
@@ -209,6 +222,47 @@ app.post('/api/wallet/reward-game', async (c) => {
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const wallet = await lobby.grantGameReward(body.playerId, body.outcome, body.flips ?? 0);
   return c.json({ wallet });
+});
+
+app.post('/api/wallet/activate-plan', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    plan?: 'pro-monthly' | 'pro-yearly' | 'ad-free';
+  };
+  if (!body.playerId || !body.plan) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const wallet = await lobby.activatePlan(body.playerId, body.plan);
+    return c.json({ wallet });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không kích hoạt được gói' }, 400);
+  }
+});
+
+app.post('/api/auth/login', async (c) => {
+  const body = (await c.req.json()) as {
+    username?: string;
+    pin?: string;
+    currentPlayerId?: string;
+    name?: string;
+    avatarColor?: string;
+  };
+  if (!body.username || !body.pin) {
+    return c.json({ error: 'Cần nhập tên tài khoản và mã PIN.' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.loginAccount({
+      username: body.username,
+      pin: body.pin,
+      currentPlayerId: body.currentPlayerId,
+      name: body.name,
+      avatarColor: body.avatarColor,
+    });
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Đăng nhập thất bại.' }, 401);
+  }
 });
 
 /* ================= Tournaments ================= */

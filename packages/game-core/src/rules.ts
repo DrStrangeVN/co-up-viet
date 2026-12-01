@@ -495,10 +495,48 @@ export function materialDead(pieces: readonly Piece[]): boolean {
   return true;
 }
 
+export function computeUnprotectedChasedKeys(
+  pieces: readonly Piece[],
+  attackerSide: Side,
+): string[] {
+  const defenderSide = otherSide(attackerSide);
+  const grid = buildBoardGrid(pieces);
+  const keys: string[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const target = pieces[i];
+    if (target.captured || target.side !== defenderSide) continue;
+    const eff = effectiveType(target);
+    if (eff === 'G' || eff === 'P') continue;
+    if (
+      squareAttacked(pieces, grid, target.row, target.col, attackerSide) &&
+      !squareAttacked(pieces, grid, target.row, target.col, defenderSide)
+    ) {
+      keys.push(String(target.id));
+    }
+  }
+  keys.sort();
+  return keys;
+}
+
+export function formatMoveForPerspective(rec: MoveRecord, flipped: boolean): string {
+  if (!flipped) return rec.text;
+  const moveIdx = rec.text.indexOf(' đi từ ');
+  if (moveIdx === -1) return rec.text;
+  const prefix = rec.text.slice(0, moveIdx);
+  const dashIdx = rec.text.indexOf(' — ');
+  const suffix = dashIdx !== -1 ? rec.text.slice(dashIdx) : '';
+  const fc = 8 - rec.fromC + 1;
+  const fr = 9 - rec.fromR + 1;
+  const tc = 8 - rec.toC + 1;
+  const tr = 9 - rec.toR + 1;
+  return `${prefix} đi từ cột ${fc}, hàng ${fr} đến cột ${tc}, hàng ${tr}${suffix}`;
+}
+
 export function evaluateRepetitionOutcome(
   hashes: readonly string[],
   checks: readonly boolean[],
   movers: readonly Side[],
+  chasedTargets?: readonly (readonly string[])[],
 ): { winner: Side | null; reason: string } | null {
   if (hashes.length === 0) return null;
   const lastHash = hashes[hashes.length - 1];
@@ -512,12 +550,29 @@ export function evaluateRepetitionOutcome(
   const last = idx[idx.length - 1];
   const seen: Record<Side, number> = { red: 0, black: 0 };
   const allCheck: Record<Side, boolean> = { red: true, black: true };
+  let redChase: string[] | null = null;
+  let blackChase: string[] | null = null;
 
   for (let j = first + 1; j <= last; j++) {
     const mv = movers[j - 1];
     if (!mv) continue;
     seen[mv]++;
     if (!checks[j - 1]) allCheck[mv] = false;
+
+    if (chasedTargets && chasedTargets[j - 1]) {
+      const current = chasedTargets[j - 1];
+      if (mv === 'red') {
+        redChase =
+          redChase === null
+            ? [...current]
+            : redChase.filter((k) => current.includes(k));
+      } else {
+        blackChase =
+          blackChase === null
+            ? [...current]
+            : blackChase.filter((k) => current.includes(k));
+      }
+    }
   }
 
   const redDai = seen.red > 0 && allCheck.red;
@@ -535,6 +590,22 @@ export function evaluateRepetitionOutcome(
       reason: 'Đen bị xử thua vì chiếu dai: thế cờ lặp lại lần thứ ba mà Đen chiếu liên tục không đổi nước.',
     };
   }
+
+  const redDuoiDai = seen.red >= 2 && (redChase?.length ?? 0) > 0;
+  const blackDuoiDai = seen.black >= 2 && (blackChase?.length ?? 0) > 0;
+  if (redDuoiDai && !blackDuoiDai) {
+    return {
+      winner: 'black',
+      reason: 'Đỏ bị xử thua vì đuổi dai: thế cờ lặp lại lần thứ ba trong khi Đỏ liên tục truy đuổi quân không có bảo vệ.',
+    };
+  }
+  if (blackDuoiDai && !redDuoiDai) {
+    return {
+      winner: 'red',
+      reason: 'Đen bị xử thua vì đuổi dai: thế cờ lặp lại lần thứ ba trong khi Đen liên tục truy đuổi quân không có bảo vệ.',
+    };
+  }
+
   return {
     winner: null,
     reason: 'Hòa: cùng một thế cờ lặp lại lần thứ ba.',
@@ -562,6 +633,7 @@ export function createInitialGameState(
     posHistory: [visiblePositionHash(pieces, turn)],
     plyChecks: [],
     plyMovers: [],
+    plyChasedTargets: [],
   };
 }
 
@@ -598,17 +670,22 @@ export function previewMoveOutcomeWarning(
     if (h === nextHash) cnt++;
   }
   if (cnt + 1 >= 3) {
+    const baseChased = state.plyChasedTargets ?? [];
+    const simChased = computeUnprotectedChasedKeys(sim, piece.side);
     const out = evaluateRepetitionOutcome(
       [...state.posHistory, nextHash],
       [...state.plyChecks, inCheck(otherSide(piece.side), sim)],
       [...state.plyMovers, piece.side],
+      [...baseChased, simChased],
     );
     if (out) {
       if (out.winner === null) {
         return 'Đi nước này sẽ làm cùng một thế cờ lặp lại lần thứ ba — ván cờ sẽ HÒA. Bạn có thể chọn nước khác để chơi tiếp.';
       }
       if (out.winner !== piece.side) {
-        return 'Đi nước này sẽ làm thế cờ lặp lại lần thứ ba, và bạn là bên chiếu liên tục trong vòng lặp — theo luật chiếu dai, bạn sẽ bị XỬ THUA. Hãy chọn nước khác.';
+        return out.reason.includes('đuổi dai')
+          ? 'Đi nước này sẽ làm thế cờ lặp lại lần thứ ba và bạn là bên đuổi dai quân không có bảo vệ — theo luật Việt Nam bạn sẽ bị XỬ THUA. Hãy chọn nước khác.'
+          : 'Đi nước này sẽ làm thế cờ lặp lại lần thứ ba, và bạn là bên chiếu liên tục trong vòng lặp — theo luật chiếu dai, bạn sẽ bị XỬ THUA. Hãy chọn nước khác.';
       }
     }
   }
@@ -705,6 +782,10 @@ export function applyMove(
   const gaveCheck = inCheck(nextTurn, nextPieces);
   const nextPlyChecks = [...state.plyChecks, gaveCheck];
   const nextPlyMovers = [...state.plyMovers, nextMover.side];
+  const nextPlyChasedTargets = [
+    ...(state.plyChasedTargets ?? []),
+    computeUnprotectedChasedKeys(nextPieces, nextMover.side),
+  ];
   const nextPosHistory = [...state.posHistory, visiblePositionHash(nextPieces, nextTurn)];
   const nextNoCapPlies = capturedPiece ? 0 : state.noCapPlies + 1;
 
@@ -717,7 +798,12 @@ export function applyMove(
     winner = nextMover.side;
     winReason = `${sideName(nextMover.side)} đã ăn được Tướng của ${sideName(nextTurn)}.`;
   } else {
-    const rep = evaluateRepetitionOutcome(nextPosHistory, nextPlyChecks, nextPlyMovers);
+    const rep = evaluateRepetitionOutcome(
+      nextPosHistory,
+      nextPlyChecks,
+      nextPlyMovers,
+      nextPlyChasedTargets,
+    );
     if (rep) {
       over = true;
       winner = rep.winner;
@@ -774,6 +860,7 @@ export function applyMove(
     posHistory: nextPosHistory,
     plyChecks: nextPlyChecks,
     plyMovers: nextPlyMovers,
+    plyChasedTargets: nextPlyChasedTargets,
   };
 
   return { ok: true, state: nextState, record };

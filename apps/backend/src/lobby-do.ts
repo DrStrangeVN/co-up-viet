@@ -124,6 +124,12 @@ export class LobbyDO extends DurableObject<Env> {
           status TEXT NOT NULL DEFAULT 'active',
           ends_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS accounts (
+          username TEXT PRIMARY KEY,
+          pin_hash TEXT NOT NULL,
+          player_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS tournament_entries (
           tournament_id TEXT NOT NULL,
           player_id TEXT NOT NULL,
@@ -138,29 +144,44 @@ export class LobbyDO extends DurableObject<Env> {
           PRIMARY KEY (tournament_id, player_id)
         );
       `);
-      // Safely add tournament_id column if upgrading from v1 SQLite rooms table
-      try {
-        this.ctx.storage.sql.exec(`ALTER TABLE rooms ADD COLUMN tournament_id TEXT`);
-      } catch {
-        // Already exists
+      // Safe column migrations for live Durable Object SQLite upgrades
+      for (const ddl of [
+        `ALTER TABLE rooms ADD COLUMN tournament_id TEXT`,
+        `ALTER TABLE player_wallets ADD COLUMN pro_plan TEXT NOT NULL DEFAULT 'none'`,
+        `ALTER TABLE player_wallets ADD COLUMN ad_free INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE player_wallets ADD COLUMN account_name TEXT`,
+      ]) {
+        try {
+          this.ctx.storage.sql.exec(ddl);
+        } catch {
+          // Already exists
+        }
       }
       this.seedTournamentsIfEmpty();
     });
   }
 
   private seedTournamentsIfEmpty(): void {
-    const cnt = this.ctx.storage.sql
-      .exec<{ c: number }>(`SELECT COUNT(*) as c FROM tournaments`)
-      .one().c;
-    if (cnt > 0) return;
+    const oldIds = ['cup-chop-hoang-hon', 'dau-truong-nhanh-vn', 'giai-an-quan-cao-thu'];
+    for (const oldId of oldIds) {
+      const entries = this.ctx.storage.sql
+        .exec<{ c: number }>(
+          `SELECT COUNT(*) as c FROM tournament_entries WHERE tournament_id = ?`,
+          oldId,
+        )
+        .one().c;
+      if (entries === 0) {
+        this.ctx.storage.sql.exec(`DELETE FROM tournaments WHERE id = ?`, oldId);
+      }
+    }
 
     const weekAhead = Date.now() + 7 * 24 * 3600_000;
     const seeds = [
       {
-        id: 'cup-chop-hoang-hon',
-        name: 'Cúp Cờ Chớp Hoàng Hôn',
-        subtitle: 'Đấu trường tốc độ 5+3 · Thắng liên tiếp x2 điểm',
-        format: 'Arena 5+3',
+        id: 'swiss-1200',
+        name: 'Giải Swiss 12:00 (Trưa)',
+        subtitle: 'Khung giờ trưa 12:00 · Hệ Thụy Sĩ 5+3 · Lật quân công khai',
+        format: 'Swiss · 12:00',
         timeControl: 'blitz5',
         revealMode: 'flip',
         prizeCoins: 1500,
@@ -168,24 +189,24 @@ export class LobbyDO extends DurableObject<Env> {
         endsAt: weekAhead,
       },
       {
-        id: 'dau-truong-nhanh-vn',
-        name: 'Đấu Trường Cờ Nhanh Việt Nam',
-        subtitle: 'Giải tuần chuẩn quốc gia 10+5 · Lật quân công khai',
-        format: 'Arena 10+5',
+        id: 'swiss-1900',
+        name: 'Giải Swiss 19:00 (Tối)',
+        subtitle: 'Khung giờ vàng 19:00 · Hệ Thụy Sĩ 10+5 · Không lật quân ăn',
+        format: 'Swiss · 19:00',
         timeControl: 'rapid10',
-        revealMode: 'flip',
+        revealMode: 'hide',
         prizeCoins: 2500,
         prizeGems: 50,
         endsAt: weekAhead,
       },
       {
-        id: 'giai-an-quan-cao-thu',
-        name: 'Giải Cao Thủ Ẩn Quân',
-        subtitle: 'Chế độ giải đấu — chỉ người ăn mới thấy quân úp bị bắt',
-        format: 'Master 10+5',
+        id: 'swiss-2100',
+        name: 'Giải Swiss 21:00 (Cao Thủ)',
+        subtitle: 'Khung giờ tối 21:00 · Hệ Thụy Sĩ 10+5 · Chỉ người ăn thấy',
+        format: 'Swiss · 21:00',
         timeControl: 'rapid10',
         revealMode: 'capturer',
-        prizeCoins: 3000,
+        prizeCoins: 3500,
         prizeGems: 80,
         endsAt: weekAhead,
       },
@@ -194,7 +215,15 @@ export class LobbyDO extends DurableObject<Env> {
     for (const s of seeds) {
       this.ctx.storage.sql.exec(
         `INSERT INTO tournaments (id, name, subtitle, format, time_control, reveal_mode, prize_coins, prize_gems, status, ends_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           subtitle = excluded.subtitle,
+           format = excluded.format,
+           time_control = excluded.time_control,
+           reveal_mode = excluded.reveal_mode,
+           prize_coins = excluded.prize_coins,
+           prize_gems = excluded.prize_gems`,
         s.id,
         s.name,
         s.subtitle,
@@ -643,6 +672,9 @@ export class LobbyDO extends DurableObject<Env> {
     owned_json: string;
     equipped_json: string;
     quests_json: string;
+    pro_plan: string;
+    ad_free: number;
+    account_name: string | null;
   } {
     const rows = this.ctx.storage.sql
       .exec<{
@@ -654,7 +686,14 @@ export class LobbyDO extends DurableObject<Env> {
         owned_json: string;
         equipped_json: string;
         quests_json: string;
-      }>(`SELECT player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json FROM player_wallets WHERE player_id = ?`, playerId)
+        pro_plan: string;
+        ad_free: number;
+        account_name: string | null;
+      }>(
+        `SELECT player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json, pro_plan, ad_free, account_name
+         FROM player_wallets WHERE player_id = ?`,
+        playerId,
+      )
       .toArray();
 
     const today = todayUtcKey();
@@ -679,8 +718,8 @@ export class LobbyDO extends DurableObject<Env> {
     const equippedJson = JSON.stringify(DEFAULT_EQUIPPED);
     const questsJson = JSON.stringify(freshQuests);
     this.ctx.storage.sql.exec(
-      `INSERT INTO player_wallets (player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json, updated_at)
-       VALUES (?, 500, 15, 0, NULL, ?, ?, ?, ?)`,
+      `INSERT INTO player_wallets (player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json, pro_plan, ad_free, account_name, updated_at)
+       VALUES (?, 500, 15, 0, NULL, ?, ?, ?, 'none', 0, NULL, ?)`,
       playerId,
       ownedJson,
       equippedJson,
@@ -696,6 +735,9 @@ export class LobbyDO extends DurableObject<Env> {
       owned_json: ownedJson,
       equipped_json: equippedJson,
       quests_json: questsJson,
+      pro_plan: 'none',
+      ad_free: 0,
+      account_name: null,
     };
   }
 
@@ -713,6 +755,9 @@ export class LobbyDO extends DurableObject<Env> {
 
     return {
       playerId: row.player_id,
+      accountName: row.account_name ?? null,
+      proPlan: (row.pro_plan as WalletState['proPlan']) || 'none',
+      adFree: row.ad_free === 1 || row.pro_plan === 'monthly' || row.pro_plan === 'yearly',
       coins: row.coins,
       gems: row.gems,
       checkinStreak: row.checkin_streak,
@@ -784,6 +829,104 @@ export class LobbyDO extends DurableObject<Env> {
   async grantGameReward(playerId: string, outcome: 'win' | 'draw' | 'loss' | 'puzzle', flips = 0): Promise<WalletState> {
     this.creditOutcomeToWallet(playerId, outcome, flips * 2);
     return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async activatePlan(
+    playerId: string,
+    plan: 'pro-monthly' | 'pro-yearly' | 'ad-free',
+  ): Promise<WalletState> {
+    const row = this.ensureWalletRow(playerId);
+    const owned = JSON.parse(row.owned_json) as string[];
+    let nextPro = row.pro_plan || 'none';
+    let nextAdFree = row.ad_free;
+
+    if (plan === 'pro-monthly') {
+      nextPro = 'monthly';
+      nextAdFree = 1;
+    } else if (plan === 'pro-yearly') {
+      nextPro = 'yearly';
+      nextAdFree = 1;
+      if (!owned.includes('gold-dragon')) owned.push('gold-dragon');
+    } else if (plan === 'ad-free') {
+      nextAdFree = 1;
+    } else {
+      throw new Error('Gói nâng cấp không hợp lệ.');
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets SET pro_plan = ?, ad_free = ?, owned_json = ?, updated_at = ? WHERE player_id = ?`,
+      nextPro,
+      nextAdFree,
+      JSON.stringify(owned),
+      Date.now(),
+      playerId,
+    );
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async loginAccount(input: {
+    username: string;
+    pin: string;
+    currentPlayerId?: string;
+    name?: string;
+    avatarColor?: string;
+  }): Promise<{ profile: PlayerProfile; wallet: WalletState; accountName: string; created: boolean }> {
+    const cleanUser = input.username.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 24);
+    if (cleanUser.length < 3) {
+      throw new Error('Tên đăng nhập cần tối thiểu 3 ký tự (chữ/số).');
+    }
+    const cleanPin = input.pin.trim();
+    if (cleanPin.length < 4 || cleanPin.length > 16) {
+      throw new Error('Mã PIN cần từ 4 đến 16 ký tự.');
+    }
+
+    const hashBytes = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`coup:${cleanUser}:${cleanPin}`)),
+    );
+    const pinHash = Array.from(hashBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const existing = this.ctx.storage.sql
+      .exec<{ username: string; pin_hash: string; player_id: string }>(
+        `SELECT username, pin_hash, player_id FROM accounts WHERE username = ?`,
+        cleanUser,
+      )
+      .toArray();
+
+    let playerId: string;
+    let created = false;
+    if (existing.length > 0) {
+      if (existing[0].pin_hash !== pinHash) {
+        throw new Error('Sai mã PIN cho tài khoản này.');
+      }
+      playerId = existing[0].player_id;
+    } else {
+      created = true;
+      playerId = input.currentPlayerId?.trim() || `acct-${cleanUser}`;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO accounts (username, pin_hash, player_id, created_at) VALUES (?, ?, ?, ?)`,
+        cleanUser,
+        pinHash,
+        playerId,
+        Date.now(),
+      );
+    }
+
+    const profile = await this.upsertProfile({
+      id: playerId,
+      name: (input.name ?? cleanUser).trim().slice(0, 28) || cleanUser,
+      avatarColor: input.avatarColor ?? '#2f66c2',
+    });
+    this.ensureWalletRow(playerId);
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets SET account_name = ?, updated_at = ? WHERE player_id = ?`,
+      cleanUser,
+      Date.now(),
+      playerId,
+    );
+    const wallet = await this.getWallet(playerId);
+    return { profile, wallet, accountName: cleanUser, created };
   }
 
   async claimQuest(playerId: string, questId: string): Promise<WalletState> {

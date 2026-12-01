@@ -1,5 +1,6 @@
 import React from 'react';
 import { getRankTier, type AvatarFrameId } from '@co-up/game-core';
+import { MascotEmblem } from './Icons.js';
 
 interface RankBadgeProps {
   elo: number;
@@ -10,22 +11,12 @@ export const RankBadge: React.FC<RankBadgeProps> = ({ elo, compact = false }) =>
   const rank = getRankTier(elo);
   return (
     <span
-      className={`rank-pill${compact ? ' compact' : ''}`}
-      style={{
-        borderColor: rank.accent,
-        background: `linear-gradient(135deg, ${rank.color}22, ${rank.accent}24)`,
-        color: 'var(--ink)',
-      }}
+      className={`glass-dot-tag${compact ? ' compact' : ''}`}
       title={`${rank.name} (${elo} Elo)`}
     >
-      <span
-        className="rank-crest"
-        style={{ background: rank.color, borderColor: rank.accent }}
-      >
-        {rank.badge}
-      </span>
-      <span className="rank-label">{rank.name}</span>
-      {!compact && <span className="rank-elo">{elo}</span>}
+      <span className="dot" style={{ background: rank.color }} />
+      <span>{rank.name}</span>
+      {!compact && <span className="tag-elo">{elo}</span>}
     </span>
   );
 };
@@ -44,6 +35,7 @@ export const AvatarWithFrame: React.FC<AvatarWithFrameProps> = ({
   size = 34,
 }) => {
   const letter = (name || '?').trim().slice(0, 1).toUpperCase();
+  const hasMascot = frame !== 'none';
   return (
     <div
       className={`avatar-frame frame-${frame}`}
@@ -53,11 +45,16 @@ export const AvatarWithFrame: React.FC<AvatarWithFrameProps> = ({
         className="avatar-core"
         style={{
           background: color,
-          fontSize: Math.round(size * 0.44),
+          fontSize: Math.round(size * 0.42),
         }}
       >
         {letter}
       </div>
+      {hasMascot && (
+        <span className="avatar-mascot" aria-hidden="true">
+          <MascotEmblem frame={frame} size={Math.max(11, Math.round(size * 0.36))} />
+        </span>
+      )}
     </div>
   );
 };
