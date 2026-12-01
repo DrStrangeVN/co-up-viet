@@ -1568,7 +1568,7 @@ export const App: React.FC = () => {
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.1.0 · Liquid Glass
+            v2.2.0 · Liquid Glass
           </span>
         </div>
       </aside>
