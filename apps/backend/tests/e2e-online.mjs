@@ -156,6 +156,34 @@ async function run() {
   const redEntry = lb.entries.find((e) => e.id === p1Id);
   assert.ok(redEntry && redEntry.wins === 1 && redEntry.elo > 1200);
 
+  console.log('8. Testing Wallet (checkin, buy, equip, mystery chest)...');
+  const w0 = await jsonReq(`/api/wallet/${p1Id}`);
+  assert.ok(w0.wallet.coins >= 620, 'Winner should receive +120 coins');
+  const checkin = await jsonReq('/api/wallet/checkin', 'POST', { playerId: p1Id });
+  assert.equal(checkin.coinsAdded, 100);
+  const bought = await jsonReq('/api/wallet/buy', 'POST', { playerId: p1Id, itemId: 'zen-bamboo' });
+  assert.ok(bought.wallet.owned.includes('zen-bamboo'));
+  assert.equal(bought.wallet.equipped.boardSkin, 'zen-bamboo');
+  const chest = await jsonReq('/api/wallet/chest', 'POST', { playerId: p1Id });
+  assert.ok(chest.reward && chest.reward.label);
+
+  console.log('9. Testing Tournaments (list, join, find match)...');
+  const tours = await jsonReq(`/api/tournaments?playerId=${p1Id}`);
+  assert.ok(tours.tournaments.length >= 3);
+  const tourId = tours.tournaments[0].id;
+  const joined = await jsonReq(`/api/tournaments/${tourId}/join`, 'POST', {
+    playerId: p1Id,
+    name: 'Kỳ Thủ Đỏ',
+    elo: redEntry.elo,
+  });
+  assert.equal(joined.tournaments.find((t) => t.id === tourId)?.joined, true);
+  const tMatch = await jsonReq(`/api/tournaments/${tourId}/play`, 'POST', {
+    playerId: p1Id,
+    name: 'Kỳ Thủ Đỏ',
+    elo: redEntry.elo,
+  });
+  assert.match(tMatch.roomCode, /^[A-Z0-9]{6}$/);
+
   redWs.close();
   blackWs.close();
   console.log('ALL BACKEND E2E CHECKS PASSED!');

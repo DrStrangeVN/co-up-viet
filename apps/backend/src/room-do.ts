@@ -26,6 +26,7 @@ interface PersistedRoomState {
   timeControl: TimeControlId;
   revealMode: RevealMode;
   isPublic: boolean;
+  tournamentId?: string;
   status: 'waiting' | 'playing' | 'finished';
   red: RoomSeatInfo | null;
   black: RoomSeatInfo | null;
@@ -84,6 +85,7 @@ export class GameRoomDO extends DurableObject<Env> {
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
+    tournamentId?: string;
   }): PersistedRoomState {
     const tc = TIME_CONTROLS[opts.timeControl] ?? TIME_CONTROLS.rapid10;
     return {
@@ -93,6 +95,7 @@ export class GameRoomDO extends DurableObject<Env> {
       timeControl: opts.timeControl,
       revealMode: opts.revealMode,
       isPublic: opts.isPublic,
+      tournamentId: opts.tournamentId,
       status: 'waiting',
       red: null,
       black: null,
@@ -114,6 +117,7 @@ export class GameRoomDO extends DurableObject<Env> {
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
+    tournamentId?: string;
   }): Promise<void> {
     if (!this.room) {
       this.room = this.createFreshRoom(opts);
@@ -157,6 +161,7 @@ export class GameRoomDO extends DurableObject<Env> {
       timeControl: this.room.timeControl,
       revealMode: this.room.revealMode,
       isPublic: this.room.isPublic,
+      tournamentId: this.room.tournamentId,
       status: this.room.status,
       playersCount: (this.room.red ? 1 : 0) + (this.room.black ? 1 : 0),
       spectatorsCount: this.countSpectators(),
@@ -231,6 +236,7 @@ export class GameRoomDO extends DurableObject<Env> {
       const eloRes = await lobby.recordMatchResult({
         matchId: `${this.room.code}-${Date.now()}`,
         roomCode: this.room.code,
+        tournamentId: this.room.tournamentId,
         redId: this.room.red.playerId,
         redName: this.room.red.name,
         blackId: this.room.black.playerId,
@@ -251,6 +257,7 @@ export class GameRoomDO extends DurableObject<Env> {
     const r = this.room!;
     return {
       code: r.code,
+      tournamentId: r.tournamentId,
       status: r.status,
       timeControl: r.timeControl,
       revealMode: r.revealMode,

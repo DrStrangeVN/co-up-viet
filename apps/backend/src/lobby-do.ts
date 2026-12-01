@@ -1,12 +1,26 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  CHEST_COST_COINS,
+  DAILY_QUEST_TEMPLATES,
+  DAILY_STREAK_REWARDS,
+  DEFAULT_EQUIPPED,
+  DEFAULT_OWNED,
   calculateEloUpdate,
+  findShopItem,
+  rollMysteryChestReward,
+  type ChestReward,
+  type CosmeticSlot,
+  type EquippedCosmetics,
   type LeaderboardEntry,
   type PlayerProfile,
   type PublicRoomSummary,
+  type QuestProgressItem,
   type RevealMode,
   type Side,
   type TimeControlId,
+  type TournamentInfo,
+  type TournamentStanding,
+  type WalletState,
 } from '@co-up/game-core';
 import type { Env } from './env.js';
 
@@ -23,6 +37,7 @@ interface QueueTicket {
 export interface MatchResultInput {
   matchId: string;
   roomCode: string;
+  tournamentId?: string;
   redId: string;
   redName: string;
   blackId: string;
@@ -32,6 +47,15 @@ export interface MatchResultInput {
   movesCount: number;
   timeControl: TimeControlId;
   revealMode: RevealMode;
+}
+
+interface StoredQuests {
+  day: string;
+  items: Record<string, { progress: number; claimed: boolean }>;
+}
+
+function todayUtcKey(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 export class LobbyDO extends DurableObject<Env> {
@@ -58,6 +82,7 @@ export class LobbyDO extends DurableObject<Env> {
           time_control TEXT NOT NULL,
           reveal_mode TEXT NOT NULL,
           is_public INTEGER NOT NULL DEFAULT 1,
+          tournament_id TEXT,
           status TEXT NOT NULL DEFAULT 'waiting',
           players_count INTEGER NOT NULL DEFAULT 0,
           spectators_count INTEGER NOT NULL DEFAULT 0,
@@ -76,8 +101,111 @@ export class LobbyDO extends DurableObject<Env> {
           reveal_mode TEXT NOT NULL,
           played_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS player_wallets (
+          player_id TEXT PRIMARY KEY,
+          coins INTEGER NOT NULL DEFAULT 500,
+          gems INTEGER NOT NULL DEFAULT 15,
+          checkin_streak INTEGER NOT NULL DEFAULT 0,
+          last_checkin_day TEXT,
+          owned_json TEXT NOT NULL,
+          equipped_json TEXT NOT NULL,
+          quests_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tournaments (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          subtitle TEXT NOT NULL,
+          format TEXT NOT NULL,
+          time_control TEXT NOT NULL,
+          reveal_mode TEXT NOT NULL,
+          prize_coins INTEGER NOT NULL,
+          prize_gems INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          ends_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tournament_entries (
+          tournament_id TEXT NOT NULL,
+          player_id TEXT NOT NULL,
+          player_name TEXT NOT NULL,
+          elo INTEGER NOT NULL DEFAULT 1200,
+          points INTEGER NOT NULL DEFAULT 0,
+          wins INTEGER NOT NULL DEFAULT 0,
+          draws INTEGER NOT NULL DEFAULT 0,
+          losses INTEGER NOT NULL DEFAULT 0,
+          streak INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (tournament_id, player_id)
+        );
       `);
+      // Safely add tournament_id column if upgrading from v1 SQLite rooms table
+      try {
+        this.ctx.storage.sql.exec(`ALTER TABLE rooms ADD COLUMN tournament_id TEXT`);
+      } catch {
+        // Already exists
+      }
+      this.seedTournamentsIfEmpty();
     });
+  }
+
+  private seedTournamentsIfEmpty(): void {
+    const cnt = this.ctx.storage.sql
+      .exec<{ c: number }>(`SELECT COUNT(*) as c FROM tournaments`)
+      .one().c;
+    if (cnt > 0) return;
+
+    const weekAhead = Date.now() + 7 * 24 * 3600_000;
+    const seeds = [
+      {
+        id: 'cup-chop-hoang-hon',
+        name: 'Cúp Cờ Chớp Hoàng Hôn',
+        subtitle: 'Đấu trường tốc độ 5+3 · Thắng liên tiếp x2 điểm',
+        format: 'Arena 5+3',
+        timeControl: 'blitz5',
+        revealMode: 'flip',
+        prizeCoins: 1500,
+        prizeGems: 30,
+        endsAt: weekAhead,
+      },
+      {
+        id: 'dau-truong-nhanh-vn',
+        name: 'Đấu Trường Cờ Nhanh Việt Nam',
+        subtitle: 'Giải tuần chuẩn quốc gia 10+5 · Lật quân công khai',
+        format: 'Arena 10+5',
+        timeControl: 'rapid10',
+        revealMode: 'flip',
+        prizeCoins: 2500,
+        prizeGems: 50,
+        endsAt: weekAhead,
+      },
+      {
+        id: 'giai-an-quan-cao-thu',
+        name: 'Giải Cao Thủ Ẩn Quân',
+        subtitle: 'Chế độ giải đấu — chỉ người ăn mới thấy quân úp bị bắt',
+        format: 'Master 10+5',
+        timeControl: 'rapid10',
+        revealMode: 'capturer',
+        prizeCoins: 3000,
+        prizeGems: 80,
+        endsAt: weekAhead,
+      },
+    ];
+
+    for (const s of seeds) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO tournaments (id, name, subtitle, format, time_control, reveal_mode, prize_coins, prize_gems, status, ends_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+        s.id,
+        s.name,
+        s.subtitle,
+        s.format,
+        s.timeControl,
+        s.revealMode,
+        s.prizeCoins,
+        s.prizeGems,
+        s.endsAt,
+      );
+    }
   }
 
   private cleanStaleRooms(): void {
@@ -99,12 +227,13 @@ export class LobbyDO extends DurableObject<Env> {
         time_control: string;
         reveal_mode: string;
         is_public: number;
+        tournament_id: string | null;
         status: string;
         players_count: number;
         spectators_count: number;
         created_at: number;
       }>(
-        `SELECT code, host_name, host_elo, time_control, reveal_mode, is_public, status, players_count, spectators_count, created_at
+        `SELECT code, host_name, host_elo, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at
          FROM rooms
          WHERE is_public = 1 AND status != 'finished'
          ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, updated_at DESC
@@ -119,6 +248,7 @@ export class LobbyDO extends DurableObject<Env> {
       timeControl: r.time_control as TimeControlId,
       revealMode: r.reveal_mode as RevealMode,
       isPublic: r.is_public === 1,
+      tournamentId: r.tournament_id ?? undefined,
       status: r.status as PublicRoomSummary['status'],
       playersCount: r.players_count,
       spectatorsCount: r.spectators_count,
@@ -290,20 +420,22 @@ export class LobbyDO extends DurableObject<Env> {
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
+    tournamentId?: string;
     status: 'waiting' | 'playing' | 'finished';
     playersCount: number;
     spectatorsCount: number;
   }): Promise<void> {
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `INSERT INTO rooms (code, host_name, host_elo, time_control, reveal_mode, is_public, status, players_count, spectators_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO rooms (code, host_name, host_elo, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(code) DO UPDATE SET
          host_name = excluded.host_name,
          host_elo = excluded.host_elo,
          time_control = excluded.time_control,
          reveal_mode = excluded.reveal_mode,
          is_public = excluded.is_public,
+         tournament_id = COALESCE(excluded.tournament_id, rooms.tournament_id),
          status = excluded.status,
          players_count = excluded.players_count,
          spectators_count = excluded.spectators_count,
@@ -314,6 +446,7 @@ export class LobbyDO extends DurableObject<Env> {
       summary.timeControl,
       summary.revealMode,
       summary.isPublic ? 1 : 0,
+      summary.tournamentId ?? null,
       summary.status,
       summary.playersCount,
       summary.spectatorsCount,
@@ -483,12 +616,475 @@ export class LobbyDO extends DurableObject<Env> {
       now,
     );
 
+    // Credit coins + quest progress to both players
+    this.creditOutcomeToWallet(input.redId, input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss', input.movesCount);
+    this.creditOutcomeToWallet(input.blackId, input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss', input.movesCount);
+
+    // Update tournament standings if this was a tournament match
+    if (input.tournamentId) {
+      this.updateTournamentStanding(input.tournamentId, input.redId, input.redName, eloRes.newRedElo, input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss');
+      this.updateTournamentStanding(input.tournamentId, input.blackId, input.blackName, eloRes.newBlackElo, input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss');
+    }
+
     return {
       redElo: eloRes.newRedElo,
       blackElo: eloRes.newBlackElo,
       redDelta: eloRes.redDelta,
       blackDelta: eloRes.blackDelta,
     };
+  }
+
+  private ensureWalletRow(playerId: string): {
+    player_id: string;
+    coins: number;
+    gems: number;
+    checkin_streak: number;
+    last_checkin_day: string | null;
+    owned_json: string;
+    equipped_json: string;
+    quests_json: string;
+  } {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        player_id: string;
+        coins: number;
+        gems: number;
+        checkin_streak: number;
+        last_checkin_day: string | null;
+        owned_json: string;
+        equipped_json: string;
+        quests_json: string;
+      }>(`SELECT player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json FROM player_wallets WHERE player_id = ?`, playerId)
+      .toArray();
+
+    const today = todayUtcKey();
+    if (rows.length > 0) {
+      const row = rows[0];
+      const parsedQuests = JSON.parse(row.quests_json) as StoredQuests;
+      if (parsedQuests.day !== today) {
+        const fresh: StoredQuests = { day: today, items: {} };
+        this.ctx.storage.sql.exec(
+          `UPDATE player_wallets SET quests_json = ?, updated_at = ? WHERE player_id = ?`,
+          JSON.stringify(fresh),
+          Date.now(),
+          playerId,
+        );
+        row.quests_json = JSON.stringify(fresh);
+      }
+      return row;
+    }
+
+    const freshQuests: StoredQuests = { day: today, items: {} };
+    const ownedJson = JSON.stringify(DEFAULT_OWNED);
+    const equippedJson = JSON.stringify(DEFAULT_EQUIPPED);
+    const questsJson = JSON.stringify(freshQuests);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO player_wallets (player_id, coins, gems, checkin_streak, last_checkin_day, owned_json, equipped_json, quests_json, updated_at)
+       VALUES (?, 500, 15, 0, NULL, ?, ?, ?, ?)`,
+      playerId,
+      ownedJson,
+      equippedJson,
+      questsJson,
+      Date.now(),
+    );
+    return {
+      player_id: playerId,
+      coins: 500,
+      gems: 15,
+      checkin_streak: 0,
+      last_checkin_day: null,
+      owned_json: ownedJson,
+      equipped_json: equippedJson,
+      quests_json: questsJson,
+    };
+  }
+
+  private formatWalletRow(row: ReturnType<LobbyDO['ensureWalletRow']>): WalletState {
+    const today = todayUtcKey();
+    const storedQuests = JSON.parse(row.quests_json) as StoredQuests;
+    const quests: QuestProgressItem[] = DAILY_QUEST_TEMPLATES.map((tpl) => {
+      const entry = storedQuests.items[tpl.id];
+      return {
+        ...tpl,
+        progress: Math.min(tpl.target, entry?.progress ?? 0),
+        claimed: Boolean(entry?.claimed),
+      };
+    });
+
+    return {
+      playerId: row.player_id,
+      coins: row.coins,
+      gems: row.gems,
+      checkinStreak: row.checkin_streak,
+      lastCheckinDay: row.last_checkin_day,
+      checkedInToday: row.last_checkin_day === today,
+      owned: JSON.parse(row.owned_json) as string[],
+      equipped: JSON.parse(row.equipped_json) as EquippedCosmetics,
+      quests,
+    };
+  }
+
+  private creditOutcomeToWallet(playerId: string, outcome: 'win' | 'draw' | 'loss' | 'puzzle', movesCount = 0): void {
+    const row = this.ensureWalletRow(playerId);
+    const rewardCoins = outcome === 'win' ? 120 : outcome === 'puzzle' ? 80 : outcome === 'draw' ? 60 : 35;
+    const storedQuests = JSON.parse(row.quests_json) as StoredQuests;
+    const bump = (id: string, delta: number) => {
+      const cur = storedQuests.items[id] ?? { progress: 0, claimed: false };
+      cur.progress += delta;
+      storedQuests.items[id] = cur;
+    };
+    if (outcome === 'puzzle') {
+      bump('puzzle-1', 1);
+    } else {
+      bump('play-1', 1);
+      if (outcome === 'win') bump('win-1', 1);
+      if (movesCount > 0) bump('flip-10', Math.min(6, Math.max(1, Math.floor(movesCount / 2))));
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets SET coins = coins + ?, quests_json = ?, updated_at = ? WHERE player_id = ?`,
+      rewardCoins,
+      JSON.stringify(storedQuests),
+      Date.now(),
+      playerId,
+    );
+  }
+
+  async getWallet(playerId: string): Promise<WalletState> {
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async claimDailyCheckin(playerId: string): Promise<{ wallet: WalletState; coinsAdded: number; gemsAdded: number }> {
+    const row = this.ensureWalletRow(playerId);
+    const today = todayUtcKey();
+    if (row.last_checkin_day === today) {
+      throw new Error('Bạn đã điểm danh hôm nay rồi.');
+    }
+
+    const nextStreak = (row.checkin_streak % 7) + 1;
+    const tier = DAILY_STREAK_REWARDS[nextStreak - 1] ?? DAILY_STREAK_REWARDS[0];
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets
+       SET coins = coins + ?, gems = gems + ?, checkin_streak = ?, last_checkin_day = ?, updated_at = ?
+       WHERE player_id = ?`,
+      tier.coins,
+      tier.gems,
+      nextStreak,
+      today,
+      Date.now(),
+      playerId,
+    );
+    return {
+      wallet: this.formatWalletRow(this.ensureWalletRow(playerId)),
+      coinsAdded: tier.coins,
+      gemsAdded: tier.gems,
+    };
+  }
+
+  async grantGameReward(playerId: string, outcome: 'win' | 'draw' | 'loss' | 'puzzle', flips = 0): Promise<WalletState> {
+    this.creditOutcomeToWallet(playerId, outcome, flips * 2);
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async claimQuest(playerId: string, questId: string): Promise<WalletState> {
+    const row = this.ensureWalletRow(playerId);
+    const tpl = DAILY_QUEST_TEMPLATES.find((q) => q.id === questId);
+    if (!tpl) throw new Error('Nhiệm vụ không tồn tại.');
+    const storedQuests = JSON.parse(row.quests_json) as StoredQuests;
+    const cur = storedQuests.items[questId];
+    if (!cur || cur.progress < tpl.target) {
+      throw new Error('Nhiệm vụ chưa hoàn thành.');
+    }
+    if (cur.claimed) {
+      throw new Error('Nhiệm vụ này đã nhận thưởng rồi.');
+    }
+    cur.claimed = true;
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets SET coins = coins + ?, gems = gems + ?, quests_json = ?, updated_at = ? WHERE player_id = ?`,
+      tpl.rewardCoins,
+      tpl.rewardGems,
+      JSON.stringify(storedQuests),
+      Date.now(),
+      playerId,
+    );
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async buyShopItem(playerId: string, itemId: string): Promise<WalletState> {
+    const item = findShopItem(itemId);
+    if (!item) throw new Error('Vật phẩm không tồn tại.');
+    const row = this.ensureWalletRow(playerId);
+    const owned = JSON.parse(row.owned_json) as string[];
+    if (owned.includes(item.id)) {
+      return this.formatWalletRow(row);
+    }
+
+    if (item.currency === 'coins' && row.coins < item.price) {
+      throw new Error(`Không đủ Xu Vàng (cần ${item.price} Xu).`);
+    }
+    if (item.currency === 'gems' && row.gems < item.price) {
+      throw new Error(`Không đủ Ngọc Bích (cần ${item.price} Ngọc).`);
+    }
+
+    owned.push(item.id);
+    const equipped = JSON.parse(row.equipped_json) as EquippedCosmetics;
+    equipped[item.slot] = item.id as never;
+
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets
+       SET coins = coins - ?, gems = gems - ?, owned_json = ?, equipped_json = ?, updated_at = ?
+       WHERE player_id = ?`,
+      item.currency === 'coins' ? item.price : 0,
+      item.currency === 'gems' ? item.price : 0,
+      JSON.stringify(owned),
+      JSON.stringify(equipped),
+      Date.now(),
+      playerId,
+    );
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async equipItem(playerId: string, slot: CosmeticSlot, itemId: string): Promise<WalletState> {
+    const row = this.ensureWalletRow(playerId);
+    const owned = JSON.parse(row.owned_json) as string[];
+    if (!owned.includes(itemId)) {
+      throw new Error('Bạn chưa sở hữu vật phẩm này.');
+    }
+    const equipped = JSON.parse(row.equipped_json) as EquippedCosmetics;
+    equipped[slot] = itemId as never;
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets SET equipped_json = ?, updated_at = ? WHERE player_id = ?`,
+      JSON.stringify(equipped),
+      Date.now(),
+      playerId,
+    );
+    return this.formatWalletRow(this.ensureWalletRow(playerId));
+  }
+
+  async openMysteryChest(playerId: string): Promise<{ reward: ChestReward; wallet: WalletState }> {
+    const row = this.ensureWalletRow(playerId);
+    if (row.coins < CHEST_COST_COINS) {
+      throw new Error(`Cần ${CHEST_COST_COINS} Xu Vàng để mở Rương Kỳ Thủ.`);
+    }
+    const owned = JSON.parse(row.owned_json) as string[];
+    const reward = rollMysteryChestReward(owned);
+    if (reward.item && !owned.includes(reward.item.id)) {
+      owned.push(reward.item.id);
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE player_wallets
+       SET coins = coins - ? + ?, gems = gems + ?, owned_json = ?, updated_at = ?
+       WHERE player_id = ?`,
+      CHEST_COST_COINS,
+      reward.coinsDelta,
+      reward.gemsDelta,
+      JSON.stringify(owned),
+      Date.now(),
+      playerId,
+    );
+    return { reward, wallet: this.formatWalletRow(this.ensureWalletRow(playerId)) };
+  }
+
+  private updateTournamentStanding(
+    tournamentId: string,
+    playerId: string,
+    playerName: string,
+    elo: number,
+    outcome: 'win' | 'draw' | 'loss',
+  ): void {
+    const rows = this.ctx.storage.sql
+      .exec<{ points: number; wins: number; draws: number; losses: number; streak: number }>(
+        `SELECT points, wins, draws, losses, streak FROM tournament_entries WHERE tournament_id = ? AND player_id = ?`,
+        tournamentId,
+        playerId,
+      )
+      .toArray();
+    const cur = rows[0] ?? { points: 0, wins: 0, draws: 0, losses: 0, streak: 0 };
+    const nextStreak = outcome === 'win' ? cur.streak + 1 : 0;
+    const ptsDelta = outcome === 'win' ? (nextStreak >= 2 ? 4 : 2) : outcome === 'draw' ? 1 : 0;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO tournament_entries (tournament_id, player_id, player_name, elo, points, wins, draws, losses, streak, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tournament_id, player_id) DO UPDATE SET
+         player_name = excluded.player_name,
+         elo = excluded.elo,
+         points = tournament_entries.points + ?,
+         wins = tournament_entries.wins + ?,
+         draws = tournament_entries.draws + ?,
+         losses = tournament_entries.losses + ?,
+         streak = ?,
+         updated_at = excluded.updated_at`,
+      tournamentId,
+      playerId,
+      playerName,
+      elo,
+      ptsDelta,
+      outcome === 'win' ? 1 : 0,
+      outcome === 'draw' ? 1 : 0,
+      outcome === 'loss' ? 1 : 0,
+      nextStreak,
+      Date.now(),
+      ptsDelta,
+      outcome === 'win' ? 1 : 0,
+      outcome === 'draw' ? 1 : 0,
+      outcome === 'loss' ? 1 : 0,
+      nextStreak,
+    );
+  }
+
+  async listTournaments(playerId?: string): Promise<TournamentInfo[]> {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        name: string;
+        subtitle: string;
+        format: string;
+        time_control: string;
+        reveal_mode: string;
+        prize_coins: number;
+        prize_gems: number;
+        status: string;
+        ends_at: number;
+      }>(`SELECT * FROM tournaments ORDER BY prize_coins ASC`)
+      .toArray();
+
+    return rows.map((t) => {
+      const standingsRows = this.ctx.storage.sql
+        .exec<{
+          player_id: string;
+          player_name: string;
+          elo: number;
+          points: number;
+          wins: number;
+          draws: number;
+          losses: number;
+          streak: number;
+        }>(
+          `SELECT player_id, player_name, elo, points, wins, draws, losses, streak
+           FROM tournament_entries
+           WHERE tournament_id = ?
+           ORDER BY points DESC, wins DESC, elo DESC
+           LIMIT 20`,
+          t.id,
+        )
+        .toArray();
+
+      const countRow = this.ctx.storage.sql
+        .exec<{ c: number }>(
+          `SELECT COUNT(*) as c FROM tournament_entries WHERE tournament_id = ?`,
+          t.id,
+        )
+        .one();
+
+      const joined = playerId
+        ? this.ctx.storage.sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) as c FROM tournament_entries WHERE tournament_id = ? AND player_id = ?`,
+              t.id,
+              playerId,
+            )
+            .one().c > 0
+        : false;
+
+      const standings: TournamentStanding[] = standingsRows.map((s) => ({
+        playerId: s.player_id,
+        playerName: s.player_name,
+        elo: s.elo,
+        points: s.points,
+        wins: s.wins,
+        draws: s.draws,
+        losses: s.losses,
+        streak: s.streak,
+      }));
+
+      return {
+        id: t.id,
+        name: t.name,
+        subtitle: t.subtitle,
+        format: t.format,
+        timeControl: t.time_control as TimeControlId,
+        revealMode: t.reveal_mode as RevealMode,
+        prizeCoins: t.prize_coins,
+        prizeGems: t.prize_gems,
+        status: t.status as TournamentInfo['status'],
+        endsAt: t.ends_at,
+        participantsCount: countRow.c,
+        joined,
+        standings,
+      };
+    });
+  }
+
+  async joinTournament(
+    tournamentId: string,
+    player: { id: string; name: string; elo: number },
+  ): Promise<TournamentInfo[]> {
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO tournament_entries (tournament_id, player_id, player_name, elo, points, wins, draws, losses, streak, updated_at)
+       VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?)`,
+      tournamentId,
+      player.id,
+      player.name.trim().slice(0, 28) || 'Kỳ Thủ',
+      player.elo || 1200,
+      Date.now(),
+    );
+    return this.listTournaments(player.id);
+  }
+
+  async findTournamentMatch(
+    tournamentId: string,
+    player: { id: string; name: string; elo: number; avatarColor: string },
+  ): Promise<{ roomCode: string; paired: boolean }> {
+    const tRows = this.ctx.storage.sql
+      .exec<{ time_control: string; reveal_mode: string }>(
+        `SELECT time_control, reveal_mode FROM tournaments WHERE id = ?`,
+        tournamentId,
+      )
+      .toArray();
+    if (tRows.length === 0) throw new Error('Giải đấu không tồn tại.');
+
+    await this.joinTournament(tournamentId, player);
+    const tc = tRows[0].time_control as TimeControlId;
+    const rm = tRows[0].reveal_mode as RevealMode;
+
+    // Look for an open waiting room belonging to this tournament
+    const waiting = this.ctx.storage.sql
+      .exec<{ code: string }>(
+        `SELECT code FROM rooms WHERE tournament_id = ? AND status = 'waiting' AND players_count < 2 ORDER BY updated_at DESC LIMIT 1`,
+        tournamentId,
+      )
+      .toArray();
+
+    if (waiting.length > 0) {
+      return { roomCode: waiting[0].code, paired: true };
+    }
+
+    const code = this.generateRoomCode();
+    const roomStub = this.env.GAME_ROOM.getByName(code);
+    await roomStub.initRoom({
+      code,
+      hostName: player.name,
+      hostElo: player.elo,
+      timeControl: tc,
+      revealMode: rm,
+      isPublic: true,
+      tournamentId,
+    });
+    await this.upsertRoom({
+      code,
+      hostName: player.name,
+      hostElo: player.elo,
+      timeControl: tc,
+      revealMode: rm,
+      isPublic: true,
+      tournamentId,
+      status: 'waiting',
+      playersCount: 0,
+      spectatorsCount: 0,
+    });
+    return { roomCode: code, paired: false };
   }
 
   generateRoomCode(): string {

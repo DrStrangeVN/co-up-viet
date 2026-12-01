@@ -103,8 +103,10 @@ struct CoUpWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
-        webView.backgroundColor = UIColor(red: 0.96, green: 0.93, blue: 0.86, alpha: 1.0)
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
         controller.webView = webView
         if let url = URL(string: "coup://app/index.html") {
             webView.load(URLRequest(url: url))

@@ -109,10 +109,38 @@ export interface PublicRoomSummary {
   timeControl: TimeControlId;
   revealMode: RevealMode;
   isPublic: boolean;
+  tournamentId?: string;
   status: 'waiting' | 'playing' | 'finished';
   playersCount: number;
   spectatorsCount: number;
   createdAt: number;
+}
+
+export interface TournamentStanding {
+  playerId: string;
+  playerName: string;
+  elo: number;
+  points: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  streak: number;
+}
+
+export interface TournamentInfo {
+  id: string;
+  name: string;
+  subtitle: string;
+  format: string;
+  timeControl: TimeControlId;
+  revealMode: RevealMode;
+  prizeCoins: number;
+  prizeGems: number;
+  status: 'active' | 'upcoming' | 'finished';
+  endsAt: number;
+  participantsCount: number;
+  joined: boolean;
+  standings: TournamentStanding[];
 }
 
 export interface RoomSeatInfo {
@@ -126,6 +154,7 @@ export interface RoomSeatInfo {
 
 export interface RoomSnapshotPayload {
   code: string;
+  tournamentId?: string;
   status: 'waiting' | 'playing' | 'finished';
   timeControl: TimeControlId;
   revealMode: RevealMode;

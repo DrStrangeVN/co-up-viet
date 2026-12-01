@@ -1,40 +1,33 @@
-# Cờ Úp Việt — Đa Nền Tảng (macOS · iOS · Android · Web) & Cloudflare Backend
+# Cờ Úp Việt — Studio v2.0 (macOS · iOS · Android · Web · Cloudflare)
 
-Ứng dụng **Cờ Úp Việt** hoàn chỉnh phát triển từ báo cáo bản mẫu bàn cờ (`Cờ Úp Việt — Bản mẫu bàn cờ` v7) kết hợp phân tích đối chiếu các nền tảng thị trường (**Ziga, Kỳ Vương, ZingPlay, Cờ Thủ, ClubXiangqi, Xiangqi.com, Mistboard**) và các dự án mã nguồn mở (**Velithia/JieqiBox, brianhliou/pikafish-jieqi-wasm, arthuryangcs/mist-jieqi, Official Pikafish**).
+Ứng dụng **Cờ Úp Việt v2.0** đa nền tảng kết hợp luật Cờ Úp chuẩn Việt Nam (`Cờ Úp Việt — Bản mẫu bàn cờ` v7), giao diện Studio tối giản không cuộn trang, chế độ bàn cờ **2D / 3D** linh hoạt, hệ thống **Giải Đấu & Kho Quà Tặng**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
 
-## Tính năng nổi bật
+## Nâng cấp mới trong v2.0 Studio
 
-- **Luật Cờ Úp chuẩn Việt Nam**:
-  - 2 Tướng ngửa mặt; 30 quân còn lại úp và xáo trộn ngẫu nhiên bằng `crypto.getRandomValues`.
-  - Nước đầu của quân úp đi theo vị trí đứng, sau đó tự lật ngửa; Sĩ đã lật được ra khỏi cung, Tượng đã lật được qua sông.
-  - 3 chế độ ăn quân úp: **Lật quân ăn** (mặc định), **Chỉ người ăn thấy** (chuẩn giải đấu), **Không lật quân ăn** (giấu tới hết ván).
-  - Luật hòa & xử phạt đầy đủ: 60 nước (120 lượt) không ăn quân, hết quân chiếu bí, lặp lại thế cờ 3 lần, và **xử thua chiếu dai** (kèm hộp cảnh báo trước khi đi).
-- **AI Information-Set Fair Engine (4 cấp độ)**:
-  - `Dễ`, `Trung bình`, `Khó`, `Đại sư` chạy trong **Web Worker** (không đứng giao diện).
-  - Dùng Iterative Deepening Alpha-Beta + Quiescence Search + Piece-Square Tables + **Belief Pool Evaluation** (tính kỳ vọng từ tập quân úp còn lại, **tuyệt đối không nhìn trộm quân úp**).
-- **Đấu Online chống gian lận trên Cloudflare Workers + SQLite Durable Objects**:
-  - Mỗi phòng đấu là một `GameRoomDO` dùng WebSocket Hibernation API + SQLite.
-  - Server che giấu hoàn toàn mặt quân úp (`type: null`) trước khi gửi qua WebSocket (`sanitizeStateForViewer`).
-  - Ghép nhanh (Quick Match), Tạo phòng riêng/công khai mã 6 ký tự, Đồng hồ đếm ngược (`5+3`, `10+5`, `15+10`, `Không giới hạn`) dùng Durable Object Alarms, Xin hòa / Đầu hàng / Tái đấu đổi bên / Khán giả xem trực tiếp / Chat nhanh.
-  - `LobbyDO` lưu hồ sơ người chơi, Bảng xếp hạng Elo và lịch sử ván đấu trong SQLite.
-- **Đa nền tảng Native**:
-  - **Web / PWA**: Canvas 2D renderer (900×1000) + 3 giao diện (`Sơn mài Cổ điển`, `Thiền Ziga`, `Hắc Kim Kỳ Vương`) + Web Audio SFX.
-  - **macOS (`apps/apple`)**: SwiftUI + WKWebView custom scheme `coup://app/` + MenuBar phím tắt (`⌘N`, `⌘Z`, `⌘F`, `⌘L`).
-  - **iPhone & iPad (`apps/apple`)**: SwiftUI + WKWebView + Haptic Feedback (`UIImpactFeedbackGenerator`) + Share Sheet (`UIActivityViewController`).
-  - **Android (`apps/android`)**: Kotlin + `WebViewAssetLoader` + Vibrator Haptic + Share Intent.
-- **Tiện ích kỳ thủ**: 6 thế **Cờ Thế Cờ Úp**, Gợi ý nước đi, Xuất **Jieqi FEN** (tương thích PikaJieQi / JieqiBox) và **Biên bản JSON**.
+- **Giao diện Studio tập trung (Desktop Rail + Mobile Zero-Scroll)**:
+  - **Desktop**: Thanh điều hướng trái cố định, bàn cờ trung tâm kèm thanh đánh giá **Eval Bar**, thanh xem lại nước đi **Replay Scrubber**, và bảng **Inspector** (Quân đã lật / Đã ăn / Biên bản / Chat).
+  - **iPhone / Android**: Toàn bộ bàn cờ 9×10, thanh người chơi, đồng hồ, nút thao tác và thanh điều hướng 5 tab (`Đấu`, `Thi đấu`, `Sảnh`, `Kho quà`, `Hồ sơ`) nằm gọn trong 1 khung hình (`100dvh`) không cần cuộn.
+- **Bàn cờ 2D / 3D & Bộ sưu tập Giao diện**:
+  - Chuyển đổi trực tiếp giữa góc nhìn **2D phẳng** và **3D phối cảnh** với 90 ô chạm cùng mặt phẳng (không lệch tọa độ).
+  - 4 mặt bàn (`Gỗ Hương Cổ Điển`, `Trúc Lâm Thiền Đạo`, `Ngọc Bích Vân Mây`, `Hắc Kim Hoàng Gia`), 4 chất liệu quân cờ, 4 khung avatar và 4 hiệu ứng ăn quân.
+- **Hiệu năng & Công cụ kỳ thủ**:
+  - `React.memo` Board + Canvas grid cache chỉ vẽ lại khi thay đổi skin / kích thước / xoay bàn.
+  - **Replay Scrubber** (`|<`, `<`, `>`, `>|`) tua lại từng nước cờ bất kỳ lúc nào.
+  - **Fair Public Eval Bar** (`evaluatePublicAdvantage`) đánh giá ưu thế **chỉ từ quân đã ngửa** (tuyệt đối không nhìn trộm quân úp và tắt trong đấu Online).
+- **Thi đấu, Giải đấu & Quân hàm Việt**:
+  - **7 bậc Quân hàm**: `Tập Sự` → `Kỳ Thủ` → `Kỳ Sĩ` → `Cao Thủ` → `Danh Thủ` → `Đại Sư` → `Kỳ Thánh`.
+  - **3 giải đấu Arena** trên Cloudflare (`Cúp Chớp Hoàng Hôn`, `Đấu Trường Nhanh VN`, `Giải Ẩn Quân Cao Thủ`) với điểm cộng chuỗi thắng + **Top-3 Podium Bảng Xếp Hạng** + **6 bài Cờ Thế Cờ Úp**.
+- **Kho Quà Tặng (Rewards Vault)**:
+  - Ví **🪙 Xu Vàng & 💎 Ngọc Bích**, **Điểm danh 7 ngày**, **4 Nhiệm vụ hằng ngày**, **Rương Bí Ẩn** (200 Xu) và **Cửa hàng Trang bị** đồng bộ SQLite.
 
-Xem báo cáo phân tích thị trường & kiến trúc chi tiết tại [`docs/MARKET_AND_ARCHITECTURE.md`](docs/MARKET_AND_ARCHITECTURE.md).
+## Ảnh chụp màn hình thực tế (iPhone 18 Pro Simulator — v2.0)
 
-## Ảnh chụp màn hình thực tế (iPhone 18 Pro Simulator — iOS 27.2)
-
-![Cờ Úp Việt trên iPhone Simulator](docs/screenshots/ios-simulator.png)
+![Cờ Úp Việt v2.0 trên iPhone Simulator](docs/screenshots/ios-v2-board.png)
 
 ## Cloudflare Backend & Web Live
 
-- **Live Cloudflare Workers URL (Chính thức)**: `https://co-up-viet.steventri01.workers.dev`
-- Toàn bộ Web PWA, REST API (`/api/*`), WebSocket Lobby (`/ws/lobby`) và Game Room (`/ws/room/:code` chạy trên SQLite Durable Objects) đang chạy trực tiếp trên tài khoản Cloudflare của bạn (`steventri01`).
-- Các bản build macOS, iOS và Android đã cấu hình trỏ mặc định về `https://co-up-viet.steventri01.workers.dev` (có thể đổi bất kỳ lúc nào trong **⚙ Cài đặt**).
+- **URL chính thức**: `https://co-up-viet.steventri01.workers.dev`
+- Các app macOS, iOS và Android trỏ mặc định về Worker Cloudflare trên (có thể đổi trong mục **Hồ sơ → Máy chủ**).
 
 ---
 
@@ -42,58 +35,43 @@ Xem báo cáo phân tích thị trường & kiến trúc chi tiết tại [`docs
 
 ```text
 co-up-viet/
-├── packages/game-core/     # Luật Cờ Úp, Sanitizer chống gian lận, Belief AI, Jieqi FEN, Cờ Thế, Elo
-├── apps/backend/           # Cloudflare Workers (Hono) + Durable Objects (LobbyDO, GameRoomDO)
-├── apps/web/               # React 19 + TypeScript + Vite + Canvas 2D + Web Worker AI
-├── apps/apple/             # XcodeGen project cho macOS 14+ & iOS/iPadOS 17+
-├── apps/android/           # Gradle + Kotlin Android Studio project (SDK 34)
-└── scripts/                # Đồng bộ web dist & sinh icon đa nền tảng
+├── packages/game-core/     # Luật Cờ Úp, Rank Tiers, Kinh tế/Quà tặng, Fair Eval & AI, Jieqi FEN, Cờ Thế
+├── apps/backend/           # Cloudflare Workers (Hono) + Durable Objects (LobbyDO, GameRoomDO SQLite)
+├── apps/web/               # React 19 + TypeScript + Vite (2D/3D Board, Studio Layout, Web Worker AI)
+├── apps/apple/             # XcodeGen project cho macOS 14+ & iOS/iPadOS 17+ (v2.0.0)
+├── apps/android/           # Gradle + Kotlin Android Studio project (SDK 34, v2.0.0)
+└── docs/                   # Phân tích thị trường & đặc tả Studio v2.0
 ```
 
 ---
 
-## Hướng dẫn chạy & Triển khai
+## Chạy & Build Đa Nền Tảng
 
-### 1. Chạy kiểm thử & Build Web
 ```bash
 pnpm install
-pnpm test           # Chạy toàn bộ test @co-up/game-core
-pnpm build:web      # Build Web và đồng bộ sang backend, apple, android
+pnpm test           # Kiểm thử @co-up/game-core (15/15)
+pnpm build:web      # Build Web và đồng bộ tài nguyên sang backend, apple, android
 pnpm typecheck
 ```
 
-### 2. Chạy & Triển khai Backend lên Cloudflare
-Chạy local:
+### E2E Backend Local (Cloudflare Wrangler)
 ```bash
 pnpm --filter @co-up/backend dev
-# Kiểm thử tự động E2E Online (trong terminal khác):
+# Terminal khác:
 COUP_BACKEND_URL=http://127.0.0.1:8787 node apps/backend/tests/e2e-online.mjs
 ```
-Deploy lên Cloudflare (cần tài khoản Cloudflare miễn phí trở lên):
-```bash
-cd apps/backend
-npx wrangler login
-pnpm deploy:backend
-```
-Sau khi có URL `https://co-up-viet.<subdomain>.workers.dev`, bạn có thể mở web trực tiếp tại URL đó, hoặc mở app macOS / iOS / Android → bấm **⚙ Cài đặt** → nhập URL Cloudflare vừa deploy để đấu Online xuyên thiết bị.
 
-*(Repo cũng tích hợp sẵn `.github/workflows/deploy-cloudflare.yml`: chỉ cần thêm `CLOUDFLARE_API_TOKEN` và `CLOUDFLARE_ACCOUNT_ID` vào GitHub Repository Secrets để tự động deploy khi push lên `main`.)*
-
-### 3. Build App macOS & iOS (Xcode)
+### Build macOS & iOS (XcodeGen + Xcode)
 ```bash
 cd apps/apple
 xcodegen generate
-
-# macOS (.app)
-xcodebuild -project CoUpViet.xcodeproj -scheme CoUpViet-macOS -configuration Release CODE_SIGNING_ALLOWED=NO build
-
-# iOS Simulator (.app)
-xcodebuild -project CoUpViet.xcodeproj -scheme CoUpViet-iOS -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project CoUpViet.xcodeproj -scheme CoUpViet-macOS -configuration Release CODE_SIGNING_ALLOWED=NO build
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project CoUpViet.xcodeproj -scheme CoUpViet-iOS -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
 ```
 
-### 4. Build App Android (.apk)
+### Build Android (.apk)
 ```bash
 cd apps/android
 ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ./gradlew assembleDebug
-# File APK tại: apps/android/app/build/outputs/apk/debug/app-debug.apk
+# Output: apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```

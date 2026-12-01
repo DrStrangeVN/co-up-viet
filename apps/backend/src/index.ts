@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { RevealMode, TimeControlId } from '@co-up/game-core';
+import type { CosmeticSlot, RevealMode, TimeControlId } from '@co-up/game-core';
 import type { Env } from './env.js';
 import { GameRoomDO } from './room-do.js';
 import { LobbyDO } from './lobby-do.js';
@@ -128,6 +128,132 @@ app.post('/api/matchmake', async (c) => {
     revealMode: body.revealMode ?? 'flip',
   });
   return c.json(result);
+});
+
+/* ================= Wallet & Rewards Vault ================= */
+
+app.get('/api/wallet/:playerId', async (c) => {
+  const playerId = c.req.param('playerId');
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const wallet = await lobby.getWallet(playerId);
+  return c.json({ wallet });
+});
+
+app.post('/api/wallet/checkin', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string };
+  if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.claimDailyCheckin(body.playerId);
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lỗi điểm danh' }, 400);
+  }
+});
+
+app.post('/api/wallet/quest-claim', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string; questId?: string };
+  if (!body.playerId || !body.questId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const wallet = await lobby.claimQuest(body.playerId, body.questId);
+    return c.json({ wallet });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lỗi nhận thưởng' }, 400);
+  }
+});
+
+app.post('/api/wallet/buy', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string; itemId?: string };
+  if (!body.playerId || !body.itemId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const wallet = await lobby.buyShopItem(body.playerId, body.itemId);
+    return c.json({ wallet });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không mua được vật phẩm' }, 400);
+  }
+});
+
+app.post('/api/wallet/equip', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string; slot?: CosmeticSlot; itemId?: string };
+  if (!body.playerId || !body.slot || !body.itemId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const wallet = await lobby.equipItem(body.playerId, body.slot, body.itemId);
+    return c.json({ wallet });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không trang bị được' }, 400);
+  }
+});
+
+app.post('/api/wallet/chest', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string };
+  if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.openMysteryChest(body.playerId);
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không mở được rương' }, 400);
+  }
+});
+
+app.post('/api/wallet/reward-game', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    outcome?: 'win' | 'draw' | 'loss' | 'puzzle';
+    flips?: number;
+  };
+  if (!body.playerId || !body.outcome) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const wallet = await lobby.grantGameReward(body.playerId, body.outcome, body.flips ?? 0);
+  return c.json({ wallet });
+});
+
+/* ================= Tournaments ================= */
+
+app.get('/api/tournaments', async (c) => {
+  const playerId = c.req.query('playerId');
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const tournaments = await lobby.listTournaments(playerId);
+  return c.json({ tournaments });
+});
+
+app.post('/api/tournaments/:id/join', async (c) => {
+  const id = c.req.param('id');
+  const body = (await c.req.json()) as { playerId?: string; name?: string; elo?: number };
+  if (!body.playerId || !body.name) return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const tournaments = await lobby.joinTournament(id, {
+    id: body.playerId,
+    name: body.name,
+    elo: body.elo ?? 1200,
+  });
+  return c.json({ tournaments });
+});
+
+app.post('/api/tournaments/:id/play', async (c) => {
+  const id = c.req.param('id');
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    name?: string;
+    elo?: number;
+    avatarColor?: string;
+  };
+  if (!body.playerId || !body.name) return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.findTournamentMatch(id, {
+      id: body.playerId,
+      name: body.name,
+      elo: body.elo ?? 1200,
+      avatarColor: body.avatarColor ?? '#b33724',
+    });
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lỗi ghép trận giải đấu' }, 400);
+  }
 });
 
 app.get('/ws/lobby', async (c) => {

@@ -1,9 +1,13 @@
 import type {
+  ChestReward,
+  CosmeticSlot,
   LeaderboardEntry,
   PlayerProfile,
   PublicRoomSummary,
   RevealMode,
   TimeControlId,
+  TournamentInfo,
+  WalletState,
 } from '@co-up/game-core';
 
 const STORAGE_SERVER_KEY = 'coup_server_url_v1';
@@ -125,6 +129,92 @@ export const apiClient = {
       {
         method: 'POST',
         body: JSON.stringify(input),
+      },
+    );
+  },
+
+  getWallet(baseUrl: string, playerId: string) {
+    return req<{ wallet: WalletState }>(baseUrl, `/api/wallet/${encodeURIComponent(playerId)}`);
+  },
+
+  claimCheckin(baseUrl: string, playerId: string) {
+    return req<{ wallet: WalletState; coinsAdded: number; gemsAdded: number }>(
+      baseUrl,
+      '/api/wallet/checkin',
+      {
+        method: 'POST',
+        body: JSON.stringify({ playerId }),
+      },
+    );
+  },
+
+  claimQuest(baseUrl: string, playerId: string, questId: string) {
+    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/quest-claim', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, questId }),
+    });
+  },
+
+  buyShopItem(baseUrl: string, playerId: string, itemId: string) {
+    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/buy', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, itemId }),
+    });
+  },
+
+  equipItem(baseUrl: string, playerId: string, slot: CosmeticSlot, itemId: string) {
+    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/equip', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, slot, itemId }),
+    });
+  },
+
+  openChest(baseUrl: string, playerId: string) {
+    return req<{ reward: ChestReward; wallet: WalletState }>(baseUrl, '/api/wallet/chest', {
+      method: 'POST',
+      body: JSON.stringify({ playerId }),
+    });
+  },
+
+  rewardGame(
+    baseUrl: string,
+    playerId: string,
+    outcome: 'win' | 'draw' | 'loss' | 'puzzle',
+    flips = 0,
+  ) {
+    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/reward-game', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, outcome, flips }),
+    });
+  },
+
+  listTournaments(baseUrl: string, playerId?: string) {
+    const q = playerId ? `?playerId=${encodeURIComponent(playerId)}` : '';
+    return req<{ tournaments: TournamentInfo[] }>(baseUrl, `/api/tournaments${q}`);
+  },
+
+  joinTournament(baseUrl: string, tournamentId: string, player: { playerId: string; name: string; elo: number }) {
+    return req<{ tournaments: TournamentInfo[] }>(
+      baseUrl,
+      `/api/tournaments/${encodeURIComponent(tournamentId)}/join`,
+      {
+        method: 'POST',
+        body: JSON.stringify(player),
+      },
+    );
+  },
+
+  playTournament(
+    baseUrl: string,
+    tournamentId: string,
+    player: { playerId: string; name: string; elo: number; avatarColor: string },
+  ) {
+    return req<{ roomCode: string; paired: boolean }>(
+      baseUrl,
+      `/api/tournaments/${encodeURIComponent(tournamentId)}/play`,
+      {
+        method: 'POST',
+        body: JSON.stringify(player),
       },
     );
   },

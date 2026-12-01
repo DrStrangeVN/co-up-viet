@@ -1,21 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BOT_LEVEL_LABELS,
+  CHEST_COST_COINS,
   CO_UP_PUZZLES,
-  NO_CAP_LIMIT,
+  DAILY_QUEST_TEMPLATES,
+  DAILY_STREAK_REWARDS,
+  DEFAULT_EQUIPPED,
+  DEFAULT_OWNED,
   TIME_CONTROLS,
   allLegalMoves,
   applyMove,
   createInitialGameState,
+  evaluatePublicAdvantage,
   exportMatchJson,
+  findShopItem,
   inCheck,
   legalMovesForPiece,
   otherSide,
   previewMoveOutcomeWarning,
+  rollMysteryChestReward,
   sideName,
-  toJieqiFen,
   type BotLevel,
-  type ChatMessage,
+  type ChestReward,
+  type CosmeticSlot,
   type GameState,
   type LeaderboardEntry,
   type MoveCandidate,
@@ -27,25 +34,72 @@ import {
   type ServerMessage,
   type Side,
   type TimeControlId,
+  type TournamentInfo,
+  type WalletState,
 } from '@co-up/game-core';
 import { Board } from './components/Board.js';
+import { ProfileView } from './components/ProfileView.js';
+import { AvatarWithFrame, RankBadge } from './components/RankBadge.js';
+import { ReplayBar } from './components/ReplayBar.js';
 import { SidePanel } from './components/SidePanel.js';
+import { TournamentView } from './components/TournamentView.js';
+import { VaultView } from './components/VaultView.js';
 import { computeBotMoveAsync } from './ai/aiClient.js';
 import { sfx } from './audio/sfx.js';
-import { detectNativePlatform, nativeShare, triggerHaptic } from './native/bridge.js';
+import { nativeShare, triggerHaptic } from './native/bridge.js';
 import { apiClient, getDefaultServerUrl, setSavedServerUrl, toWsUrl } from './net/apiClient.js';
 
-type NavTab = 'play' | 'lobby' | 'leaderboard' | 'puzzles';
+type NavTab = 'play' | 'compete' | 'lobby' | 'vault' | 'profile';
 type PlayMode = 'bot' | 'hotseat' | 'online' | 'puzzle';
-type ThemeId = 'classic' | 'zen' | 'lacquer';
 type ColorMode = 'auto' | 'light' | 'dark';
+type BoardViewMode = '2d' | '3d';
+type InspectorTab = 'pieces' | 'log';
 
 const PROFILE_KEY = 'coup_profile_v1';
-const PREFS_KEY = 'coup_prefs_v1';
+const PREFS_KEY = 'coup_prefs_v2';
 const PUZZLE_DONE_KEY = 'coup_puzzles_done_v1';
+const WALLET_KEY = 'coup_wallet_v2';
 
 const AVATAR_COLORS = ['#b33724', '#2e6b4e', '#37332e', '#9a681c', '#3c4f76', '#7b3e68'];
-const QUICK_CHATS = ['Chào kỳ thủ!', 'Nước hay quá!', 'Suy nghĩ chút nhé…', 'Ván nữa không?', 'Cảm ơn đã chỉ giáo!'];
+const QUICK_CHATS = [
+  'Chào kỳ thủ!',
+  'Nước hay quá!',
+  'Suy nghĩ chút nhé…',
+  'Ván nữa không?',
+  'Cảm ơn đã chỉ giáo!',
+];
+
+interface StoredPrefs {
+  boardView: BoardViewMode;
+  colorMode: ColorMode;
+  showViSub: boolean;
+  showEvalBar: boolean;
+  muted: boolean;
+  botLevel: BotLevel;
+  revealMode: RevealMode;
+  timeControl: TimeControlId;
+}
+
+const DEFAULT_PREFS: StoredPrefs = {
+  boardView: '2d',
+  colorMode: 'auto',
+  showViSub: true,
+  showEvalBar: true,
+  muted: false,
+  botLevel: 'medium',
+  revealMode: 'flip',
+  timeControl: 'rapid10',
+};
+
+function loadPrefs(): StoredPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<StoredPrefs>) };
+  } catch {
+    // ignore
+  }
+  return DEFAULT_PREFS;
+}
 
 function loadOrCreateProfile(): PlayerProfile {
   try {
@@ -72,6 +126,45 @@ function loadOrCreateProfile(): PlayerProfile {
   return profile;
 }
 
+function defaultWallet(playerId: string): WalletState {
+  return {
+    playerId,
+    coins: 500,
+    gems: 15,
+    checkinStreak: 0,
+    lastCheckinDay: null,
+    checkedInToday: false,
+    owned: [...DEFAULT_OWNED],
+    equipped: { ...DEFAULT_EQUIPPED },
+    quests: DAILY_QUEST_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false })),
+  };
+}
+
+function loadWallet(playerId: string): WalletState {
+  try {
+    const raw = localStorage.getItem(WALLET_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WalletState;
+      const today = new Date().toISOString().slice(0, 10);
+      return {
+        ...defaultWallet(playerId),
+        ...parsed,
+        playerId,
+        checkedInToday: parsed.lastCheckinDay === today,
+        equipped: { ...DEFAULT_EQUIPPED, ...(parsed.equipped || {}) },
+        owned: Array.from(new Set([...DEFAULT_OWNED, ...(parsed.owned || [])])),
+        quests:
+          parsed.quests && parsed.quests.length === DAILY_QUEST_TEMPLATES.length
+            ? parsed.quests
+            : defaultWallet(playerId).quests,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return defaultWallet(playerId);
+}
+
 function formatClock(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
   const m = Math.floor(totalSec / 60);
@@ -80,15 +173,30 @@ function formatClock(ms: number): string {
 }
 
 export const App: React.FC = () => {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
   const [navTab, setNavTab] = useState<NavTab>('play');
   const [playMode, setPlayMode] = useState<PlayMode>('bot');
-  const [botLevel, setBotLevel] = useState<BotLevel>('medium');
-  const [revealMode, setRevealMode] = useState<RevealMode>('flip');
+  const [botLevel, setBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
+  const [revealMode, setRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
   const [humanSide, setHumanSide] = useState<Side>('red');
   const [flipped, setFlipped] = useState(false);
 
-  // Local game state + undo history
-  const [localGame, setLocalGame] = useState<GameState>(() => createInitialGameState('flip'));
+  // Studio UI preferences
+  const [boardView, setBoardView] = useState<BoardViewMode>(initialPrefs.boardView);
+  const [colorMode, setColorMode] = useState<ColorMode>(initialPrefs.colorMode);
+  const [showViSub, setShowViSub] = useState<boolean>(initialPrefs.showViSub);
+  const [showEvalBar, setShowEvalBar] = useState<boolean>(initialPrefs.showEvalBar);
+  const [muted, setMuted] = useState<boolean>(initialPrefs.muted);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('pieces');
+
+  // Modals / Drawers
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+
+  // Local Game + Snapshots for Replay Scrubber
+  const [localGame, setLocalGame] = useState<GameState>(() =>
+    createInitialGameState(initialPrefs.revealMode),
+  );
   const [undoStack, setUndoStack] = useState<GameState[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [legalMoves, setLegalMoves] = useState<MoveCandidate[]>([]);
@@ -104,63 +212,34 @@ export const App: React.FC = () => {
     fromC: number;
     toR: number;
     toC: number;
-    warnText: string;
+    reasonText: string;
   } | null>(null);
+  const [viewPly, setViewPly] = useState<number | null>(null);
 
-  // Puzzles
-  const [activePuzzle, setActivePuzzle] = useState<PuzzleDef>(CO_UP_PUZZLES[0]);
-  const [solvedPuzzles, setSolvedPuzzles] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(PUZZLE_DONE_KEY) || '[]') as string[];
-    } catch {
-      return [];
-    }
-  });
-  const [puzzleBanner, setPuzzleBanner] = useState<string | null>(null);
-
-  // Preferences & UI
-  const [theme, setTheme] = useState<ThemeId>(() => {
-    try {
-      const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') as { theme?: ThemeId };
-      return p.theme || 'classic';
-    } catch {
-      return 'classic';
-    }
-  });
-  const [colorMode, setColorMode] = useState<ColorMode>(() => {
-    try {
-      const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') as { colorMode?: ColorMode };
-      return p.colorMode || 'auto';
-    } catch {
-      return 'auto';
-    }
-  });
-  const [showViSub, setShowViSub] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  // Profile & Server
-  const [profile, setProfile] = useState<PlayerProfile>(loadOrCreateProfile);
-  const [serverUrl, setServerUrl] = useState<string>(getDefaultServerUrl);
-  const [serverDraft, setServerDraft] = useState<string>(getDefaultServerUrl);
+  // Profile, Wallet & Server Sync
+  const [profile, setProfile] = useState<PlayerProfile>(() => loadOrCreateProfile());
+  const [wallet, setWallet] = useState<WalletState>(() => loadWallet(profile.id));
+  const [lastChestReward, setLastChestReward] = useState<ChestReward | null>(null);
+  const [serverUrl, setServerUrl] = useState<string>(() => getDefaultServerUrl());
   const [serverStatus, setServerStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Lobby & Online room state
+  // Online Lobby & Room
+  const [timeControl, setTimeControl] = useState<TimeControlId>(initialPrefs.timeControl);
+  const [roomPublic, setRoomPublic] = useState(true);
+  const [joinCode, setJoinCode] = useState('');
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
-  const [lobbyTimeControl, setLobbyTimeControl] = useState<TimeControlId>('rapid10');
-  const [lobbyRevealMode, setLobbyRevealMode] = useState<RevealMode>('flip');
-  const [lobbyPublic, setLobbyPublic] = useState(true);
-  const [joinCodeInput, setJoinCodeInput] = useState('');
-  const [matchmaking, setMatchmaking] = useState(false);
-
+  const [matchmakeState, setMatchmakeState] = useState<'idle' | 'searching'>('idle');
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshotPayload | null>(null);
+  const onlineSnapshotsRef = useRef<Record<number, GameState>>({});
+  const roomWsRef = useRef<WebSocket | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [clockNow, setClockNow] = useState(() => Date.now());
-  const roomWsRef = useRef<WebSocket | null>(null);
-  const lobbyWsRef = useRef<WebSocket | null>(null);
+  const rewardedGameKeysRef = useRef<Set<string>>(new Set());
 
-  // Leaderboard
+  // Compete & Puzzles
+  const [tournaments, setTournaments] = useState<TournamentInfo[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [recentMatches, setRecentMatches] = useState<
     Array<{
@@ -174,78 +253,199 @@ export const App: React.FC = () => {
       playedAt: number;
     }>
   >([]);
-
-  const platform = useMemo(() => detectNativePlatform(), []);
+  const [activePuzzle, setActivePuzzle] = useState<PuzzleDef>(CO_UP_PUZZLES[0]);
+  const [solvedPuzzles, setSolvedPuzzles] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(PUZZLE_DONE_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [puzzleBanner, setPuzzleBanner] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
+  // Persist prefs & theme attributes
   useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
-    return () => clearTimeout(t);
-  }, [toast]);
-
-  // Apply theme & color mode on <html>
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    if (colorMode === 'auto') {
-      document.documentElement.removeAttribute('data-color-mode');
-    } else {
-      document.documentElement.setAttribute('data-color-mode', colorMode);
-    }
+    document.documentElement.dataset.colorMode = colorMode;
+    document.documentElement.dataset.theme =
+      wallet.equipped.boardSkin === 'zen-bamboo'
+        ? 'zen'
+        : wallet.equipped.boardSkin === 'royal-lacquer'
+          ? 'lacquer'
+          : 'classic';
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ theme, colorMode }));
+      const prefs: StoredPrefs = {
+        boardView,
+        colorMode,
+        showViSub,
+        showEvalBar,
+        muted,
+        botLevel,
+        revealMode,
+        timeControl,
+      };
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {
       // ignore
     }
-  }, [theme, colorMode]);
+  }, [boardView, colorMode, showViSub, showEvalBar, muted, botLevel, revealMode, timeControl, wallet.equipped.boardSkin]);
 
   useEffect(() => {
     sfx.muted = muted;
   }, [muted]);
 
-  // Check backend health & sync profile
-  const syncProfileWithBackend = useCallback(
+  const saveWalletLocal = useCallback((next: WalletState) => {
+    setWallet(next);
+    try {
+      localStorage.setItem(WALLET_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Health + Profile + Wallet sync
+  const syncWithBackend = useCallback(
     async (baseUrl: string, prof: PlayerProfile) => {
       try {
         await apiClient.health(baseUrl);
         setServerStatus('online');
-        const res = await apiClient.upsertProfile(baseUrl, {
-          id: prof.id,
-          name: prof.name,
-          avatarColor: prof.avatarColor,
-        });
-        setProfile(res.profile);
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(res.profile));
+        const [profRes, walRes, tourRes] = await Promise.all([
+          apiClient.upsertProfile(baseUrl, {
+            id: prof.id,
+            name: prof.name,
+            avatarColor: prof.avatarColor,
+          }),
+          apiClient.getWallet(baseUrl, prof.id),
+          apiClient.listTournaments(baseUrl, prof.id),
+        ]);
+        setProfile(profRes.profile);
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
+        saveWalletLocal(walRes.wallet);
+        setTournaments(tourRes.tournaments);
       } catch {
         setServerStatus('offline');
       }
     },
-    [],
+    [saveWalletLocal],
   );
 
   useEffect(() => {
-    void syncProfileWithBackend(serverUrl, profile);
+    void syncWithBackend(serverUrl, profile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverUrl]);
 
-  // Live clock tick when in playing online game
+  const refreshCompeteData = useCallback(async () => {
+    try {
+      const [tourRes, lbRes, mtRes] = await Promise.all([
+        apiClient.listTournaments(serverUrl, profile.id),
+        apiClient.getLeaderboard(serverUrl),
+        apiClient.getMatches(serverUrl),
+      ]);
+      setTournaments(tourRes.tournaments);
+      setLeaderboard(lbRes.entries);
+      setRecentMatches(mtRes.matches);
+    } catch {
+      showToast('Chưa kết nối được Cloudflare để tải bảng giải đấu.');
+    }
+  }, [serverUrl, profile.id, showToast]);
+
+  const refreshLobbyRooms = useCallback(async () => {
+    try {
+      const res = await apiClient.listRooms(serverUrl);
+      setPublicRooms(res.rooms);
+    } catch {
+      // offline
+    }
+  }, [serverUrl]);
+
+  useEffect(() => {
+    if (navTab === 'compete') void refreshCompeteData();
+    if (navTab === 'lobby') void refreshLobbyRooms();
+  }, [navTab, refreshCompeteData, refreshLobbyRooms]);
+
+  // Live clock tick
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'playing' || onlineRoom.game.over) return;
     const iv = setInterval(() => setClockNow(Date.now()), 250);
     return () => clearInterval(iv);
   }, [onlineRoom]);
 
-  // Active game for Board rendering
-  const activeGame: GameState =
+  // Live game vs Replay Snapshot
+  const liveGame: GameState =
     playMode === 'online' && onlineRoom ? onlineRoom.game : localGame;
   const activeViewer =
     playMode === 'online' && onlineRoom ? onlineRoom.yourSeat : 'red';
 
+  const displayedGame: GameState = useMemo(() => {
+    if (viewPly === null || viewPly >= liveGame.log.length) return liveGame;
+    if (playMode === 'online') {
+      return onlineSnapshotsRef.current[viewPly] ?? liveGame;
+    }
+    return undoStack[viewPly] ?? liveGame;
+  }, [viewPly, liveGame, playMode, undoStack]);
+
+  const isReplaying = viewPly !== null && viewPly < liveGame.log.length;
+
+  // Fair public eval bar (never peeks hidden faceDown pieces; hidden in online play)
+  const evalData = useMemo(() => {
+    if (!showEvalBar || playMode === 'online') return { scoreCp: 0, redWinPct: 50 };
+    return evaluatePublicAdvantage(displayedGame);
+  }, [showEvalBar, playMode, displayedGame]);
+
+  // Reward local/bot/puzzle game completion to wallet
+  const grantGameReward = useCallback(
+    async (outcome: 'win' | 'draw' | 'loss' | 'puzzle', flips: number, key: string) => {
+      if (rewardedGameKeysRef.current.has(key)) return;
+      rewardedGameKeysRef.current.add(key);
+
+      if (serverStatus === 'online') {
+        try {
+          const res = await apiClient.rewardGame(serverUrl, profile.id, outcome, flips);
+          saveWalletLocal(res.wallet);
+          return;
+        } catch {
+          // fallback local
+        }
+      }
+
+      const deltaCoins = outcome === 'win' ? 60 : outcome === 'puzzle' ? 80 : outcome === 'draw' ? 35 : 20;
+      const next: WalletState = {
+        ...wallet,
+        coins: wallet.coins + deltaCoins,
+        quests: wallet.quests.map((q) => {
+          if (q.id === 'play-1' && outcome !== 'puzzle') {
+            return { ...q, progress: Math.min(q.target, q.progress + 1) };
+          }
+          if (q.id === 'win-1' && outcome === 'win') {
+            return { ...q, progress: Math.min(q.target, q.progress + 1) };
+          }
+          if (q.id === 'flip-10' && flips > 0) {
+            return { ...q, progress: Math.min(q.target, q.progress + flips) };
+          }
+          if (q.id === 'puzzle-1' && outcome === 'puzzle') {
+            return { ...q, progress: Math.min(q.target, q.progress + 1) };
+          }
+          return q;
+        }),
+      };
+      saveWalletLocal(next);
+    },
+    [serverStatus, serverUrl, profile.id, wallet, saveWalletLocal],
+  );
+
+  // Start local / puzzle
   const startNewLocalGame = useCallback(
-    (nextMode: PlayMode = playMode, nextReveal: RevealMode = revealMode, nextSide: Side = humanSide) => {
+    (
+      nextMode: PlayMode = playMode === 'online' ? 'bot' : playMode,
+      nextReveal: RevealMode = revealMode,
+      nextSide: Side = humanSide,
+    ) => {
       setPlayMode(nextMode);
       setLocalGame(createInitialGameState(nextReveal));
       setUndoStack([]);
@@ -253,6 +453,7 @@ export const App: React.FC = () => {
       setLegalMoves([]);
       setHintMove(null);
       setPendingDrawMove(null);
+      setViewPly(null);
       setBotThinking(false);
       setPuzzleBanner(null);
       setFlipped(nextMode === 'bot' && nextSide === 'black');
@@ -270,6 +471,7 @@ export const App: React.FC = () => {
     setLegalMoves([]);
     setHintMove(null);
     setPendingDrawMove(null);
+    setViewPly(null);
     setPuzzleBanner(null);
     setFlipped(puz.turn === 'black');
   }, []);
@@ -288,6 +490,7 @@ export const App: React.FC = () => {
           setLocalGame(prev);
           setSelectedId(null);
           setLegalMoves([]);
+          setViewPly(null);
         }
       } else if (cmd === 'flipBoard') {
         setFlipped((f) => !f);
@@ -296,8 +499,12 @@ export const App: React.FC = () => {
       }
     };
     window.__coUpBack = () => {
-      if (settingsOpen) {
-        setSettingsOpen(false);
+      if (setupOpen) {
+        setSetupOpen(false);
+        return true;
+      }
+      if (mobileSheetOpen) {
+        setMobileSheetOpen(false);
         return true;
       }
       if (navTab !== 'play') {
@@ -306,150 +513,24 @@ export const App: React.FC = () => {
       }
       return false;
     };
-  }, [navTab, playMode, undoStack, botThinking, settingsOpen, startNewLocalGame]);
+  }, [setupOpen, mobileSheetOpen, navTab, playMode, undoStack, botThinking, startNewLocalGame]);
 
-  // Bot turn runner
-  useEffect(() => {
-    if (playMode !== 'bot' || localGame.over || localGame.turn === humanSide) return;
-    let cancelled = false;
-    setBotThinking(true);
-    const timer = setTimeout(async () => {
-      try {
-        let pick = await computeBotMoveAsync(localGame, botLevel);
-        if (cancelled) return;
-        if (!pick) {
-          const fallback = allLegalMoves(localGame.turn, localGame.pieces);
-          if (fallback.length > 0) {
-            pick = {
-              fromR: fallback[0].piece.row,
-              fromC: fallback[0].piece.col,
-              toR: fallback[0].move.r,
-              toC: fallback[0].move.c,
-              score: 0,
-              depthReached: 0,
-              nodes: 0,
-            };
-          }
-        }
-        setBotThinking(false);
-        if (!pick || cancelled) return;
-        const res = applyMove(localGame, pick.fromR, pick.fromC, pick.toR, pick.toC);
-        if (res.ok) {
-          setUndoStack((prev) => [...prev, localGame]);
-          setLocalGame(res.state);
-          if (res.state.over) {
-            sfx.win();
-            triggerHaptic('success');
-          } else if (res.record.isCheck) {
-            sfx.check();
-            triggerHaptic('warning');
-          } else if (res.record.capturedPieceId !== null) {
-            sfx.capture();
-            triggerHaptic('medium');
-          } else if (res.record.moverWasFaceDown) {
-            sfx.flip();
-            triggerHaptic('light');
-          } else {
-            sfx.move();
-          }
-        }
-      } catch {
-        setBotThinking(false);
-      }
-    }, 320);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [playMode, localGame, humanSide, botLevel]);
-
-  // Connect to Lobby WebSocket when in Lobby tab
-  useEffect(() => {
-    if (navTab !== 'lobby') {
-      lobbyWsRef.current?.close();
-      lobbyWsRef.current = null;
-      return;
-    }
-
-    let closed = false;
-    const load = async () => {
-      try {
-        const res = await apiClient.listRooms(serverUrl);
-        if (!closed) setPublicRooms(res.rooms);
-      } catch {
-        // ignore
-      }
-    };
-    void load();
-
-    try {
-      const ws = new WebSocket(toWsUrl(serverUrl, '/ws/lobby'));
-      lobbyWsRef.current = ws;
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as {
-            type: string;
-            rooms?: PublicRoomSummary[];
-            roomCode?: string;
-            targetPlayerIds?: string[];
-          };
-          if (msg.type === 'lobby_rooms' && msg.rooms) {
-            setPublicRooms(msg.rooms);
-          } else if (
-            msg.type === 'match_found' &&
-            msg.roomCode &&
-            msg.targetPlayerIds?.includes(profile.id)
-          ) {
-            setMatchmaking(false);
-            connectToRoom(msg.roomCode, 'auto');
-          }
-        } catch {
-          // ignore
-        }
-      };
-    } catch {
-      // ignore
-    }
-
-    return () => {
-      closed = true;
-      lobbyWsRef.current?.close();
-      lobbyWsRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navTab, serverUrl, profile.id]);
-
-  // Fetch leaderboard when opening leaderboard tab
-  useEffect(() => {
-    if (navTab !== 'leaderboard') return;
-    void (async () => {
-      try {
-        const [lb, mt] = await Promise.all([
-          apiClient.getLeaderboard(serverUrl),
-          apiClient.getMatches(serverUrl),
-        ]);
-        setLeaderboard(lb.entries);
-        setRecentMatches(mt.matches);
-      } catch {
-        showToast('Không kết nối được máy chủ Cloudflare để tải bảng xếp hạng.');
-      }
-    })();
-  }, [navTab, serverUrl, showToast]);
-
+  // WebSocket connect
   const connectToRoom = useCallback(
     (code: string, preferSide: 'auto' | 'spectator' = 'auto') => {
       const cleanCode = code.trim().toUpperCase();
       if (!/^[A-Z0-9]{4,10}$/.test(cleanCode)) {
-        showToast('Mã phòng phải gồm 4-10 ký tự chữ/số.');
+        showToast('Mã phòng phải gồm 4-10 ký tự.');
         return;
       }
 
       roomWsRef.current?.close();
+      onlineSnapshotsRef.current = {};
       setSelectedId(null);
       setLegalMoves([]);
       setHintMove(null);
       setPendingDrawMove(null);
+      setViewPly(null);
 
       const ws = new WebSocket(toWsUrl(serverUrl, `/ws/room/${cleanCode}`));
       roomWsRef.current = ws;
@@ -471,14 +552,17 @@ export const App: React.FC = () => {
         try {
           const msg = JSON.parse(String(ev.data)) as ServerMessage;
           if (msg.type === 'room_state') {
+            onlineSnapshotsRef.current[msg.payload.game.log.length] = msg.payload.game;
             setOnlineRoom((prev) => {
               const prevLen = prev?.game.log.length ?? 0;
               const nextLen = msg.payload.game.log.length;
               if (nextLen > prevLen) {
+                setViewPly(null);
                 const lastRec = msg.payload.game.log[nextLen - 1];
                 if (msg.payload.game.over) {
                   sfx.win();
                   triggerHaptic('success');
+                  void syncWithBackend(serverUrl, profile);
                 } else if (lastRec.isCheck) {
                   sfx.check();
                   triggerHaptic('warning');
@@ -513,7 +597,7 @@ export const App: React.FC = () => {
         showToast('Lỗi kết nối WebSocket tới phòng đấu.');
       };
     },
-    [serverUrl, profile, showToast],
+    [serverUrl, profile, showToast, syncWithBackend],
   );
 
   const leaveOnlineRoom = () => {
@@ -523,9 +607,12 @@ export const App: React.FC = () => {
     startNewLocalGame('bot');
   };
 
+  // Move Execution
   const executeMove = useCallback(
     (fromR: number, fromC: number, toR: number, toC: number) => {
       setHintMove(null);
+      setViewPly(null);
+
       if (playMode === 'online') {
         roomWsRef.current?.send(JSON.stringify({ type: 'move', fromR, fromC, toR, toC }));
         setSelectedId(null);
@@ -547,6 +634,20 @@ export const App: React.FC = () => {
       if (res.state.over) {
         sfx.win();
         triggerHaptic('success');
+        const flips = res.state.log.filter((m) => m.moverWasFaceDown).length;
+        const outcome: 'win' | 'draw' | 'loss' =
+          res.state.winner === null
+            ? 'draw'
+            : playMode === 'bot'
+              ? res.state.winner === humanSide
+                ? 'win'
+                : 'loss'
+              : 'win';
+        void grantGameReward(
+          outcome,
+          flips,
+          `local-${res.state.log.length}-${res.state.winReason}`,
+        );
       } else if (res.record.isCheck) {
         sfx.check();
         triggerHaptic('warning');
@@ -569,7 +670,7 @@ export const App: React.FC = () => {
           expected.toR === toR &&
           expected.toC === toC
         ) {
-          setPuzzleBanner('Chính xác! Bạn đã giải thành công thế cờ này.');
+          setPuzzleBanner('Chính xác! Bạn đã phá giải thành công thế cờ (+80 Xu).');
           if (!solvedPuzzles.includes(activePuzzle.id)) {
             const next = [...solvedPuzzles, activePuzzle.id];
             setSolvedPuzzles(next);
@@ -579,70 +680,140 @@ export const App: React.FC = () => {
               // ignore
             }
           }
+          void grantGameReward('puzzle', 0, `puzzle-${activePuzzle.id}`);
         } else {
-          setPuzzleBanner('Chưa đúng nước giải tốt nhất — hãy thử Bấm "Đi lại" để tìm đòn chuẩn.');
+          setPuzzleBanner('Chưa đúng nước giải chuẩn — bấm "Đi lại" để thử lại nhé.');
         }
       }
     },
-    [playMode, localGame, activePuzzle, solvedPuzzles, showToast],
+    [
+      playMode,
+      localGame,
+      humanSide,
+      activePuzzle,
+      solvedPuzzles,
+      showToast,
+      grantGameReward,
+    ],
   );
 
   const handleSquareTap = (r: number, c: number) => {
-    if (activeGame.over) return;
-    if (playMode === 'bot' && (botThinking || activeGame.turn !== humanSide)) return;
-    if (playMode === 'online') {
-      if (!onlineRoom || onlineRoom.status !== 'playing') return;
-      if (onlineRoom.yourSeat !== activeGame.turn) return;
-    }
-
-    const tapped = activeGame.pieces.find((p) => !p.captured && p.row === r && p.col === c) ?? null;
-
-    if (selectedId !== null) {
-      const sel = activeGame.pieces.find((p) => p.id === selectedId);
-      const chosen = legalMoves.find((m) => m.r === r && m.c === c);
-      if (sel && chosen) {
-        const warn = previewMoveOutcomeWarning(activeGame, sel.id, chosen);
-        if (warn) {
-          setPendingDrawMove({
-            fromR: sel.row,
-            fromC: sel.col,
-            toR: r,
-            toC: c,
-            warnText: warn,
-          });
-          return;
-        }
-        executeMove(sel.row, sel.col, r, c);
-        return;
-      }
-      if (tapped && tapped.side === activeGame.turn) {
-        setSelectedId(tapped.id);
-        setLegalMoves(legalMovesForPiece(tapped, activeGame.pieces));
-        return;
-      }
-      setSelectedId(null);
-      setLegalMoves([]);
+    if (isReplaying) {
+      setViewPly(null);
       return;
     }
+    if (liveGame.over) return;
+    if (playMode === 'bot' && (botThinking || liveGame.turn !== humanSide)) return;
+    if (playMode === 'online') {
+      if (!onlineRoom || onlineRoom.status !== 'playing') return;
+      if (onlineRoom.yourSeat !== liveGame.turn) return;
+    }
 
-    if (tapped && tapped.side === activeGame.turn) {
-      setSelectedId(tapped.id);
-      setLegalMoves(legalMovesForPiece(tapped, activeGame.pieces));
+    const tapped = liveGame.pieces.find((p) => !p.captured && p.row === r && p.col === c) ?? null;
+
+    if (selectedId !== null) {
+      const targetMove = legalMoves.find((m) => m.r === r && m.c === c);
+      if (targetMove) {
+        const selPiece = liveGame.pieces.find((p) => p.id === selectedId);
+        if (selPiece) {
+          const warnText = previewMoveOutcomeWarning(liveGame, selPiece.id, targetMove);
+          if (warnText) {
+            setPendingDrawMove({
+              fromR: selPiece.row,
+              fromC: selPiece.col,
+              toR: r,
+              toC: c,
+              reasonText: warnText,
+            });
+            return;
+          }
+          executeMove(selPiece.row, selPiece.col, r, c);
+          return;
+        }
+      }
+    }
+
+    if (tapped && tapped.side === liveGame.turn) {
+      if (tapped.id === selectedId) {
+        setSelectedId(null);
+        setLegalMoves([]);
+      } else {
+        setSelectedId(tapped.id);
+        setLegalMoves(legalMovesForPiece(tapped, liveGame.pieces));
+        triggerHaptic('light');
+      }
+    } else {
+      setSelectedId(null);
+      setLegalMoves([]);
     }
   };
 
+  // Bot turn
+  useEffect(() => {
+    if (playMode !== 'bot' || localGame.over || localGame.turn === humanSide) return;
+    let cancelled = false;
+    setBotThinking(true);
+    void computeBotMoveAsync(localGame, botLevel).then((pick) => {
+      if (cancelled) return;
+      setBotThinking(false);
+      if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playMode, localGame, humanSide, botLevel, executeMove]);
+
   const handleHint = async () => {
-    if (activeGame.over || botThinking || playMode === 'online') return;
+    if (playMode === 'online' || liveGame.over) return;
     if (playMode === 'puzzle') {
-      showToast(`Gợi ý: ${activePuzzle.hint}`);
+      const s = activePuzzle.solution[0];
+      setHintMove(s);
+      showToast(activePuzzle.hint);
       return;
     }
     setBotThinking(true);
-    const best = await computeBotMoveAsync(localGame, 'hard');
+    const pick = await computeBotMoveAsync(localGame, 'hard');
     setBotThinking(false);
-    if (best) {
-      setHintMove({ fromR: best.fromR, fromC: best.fromC, toR: best.toR, toC: best.toC });
-      showToast('Đã đánh dấu nước gợi ý màu xanh trên bàn cờ.');
+    if (pick) setHintMove(pick);
+  };
+
+  // Matchmake / Lobby Actions
+  const handleQuickMatchmake = async () => {
+    setMatchmakeState('searching');
+    try {
+      const res = await apiClient.matchmake(serverUrl, {
+        playerId: profile.id,
+        name: profile.name,
+        elo: profile.elo,
+        avatarColor: profile.avatarColor,
+        timeControl,
+        revealMode,
+      });
+      if (res.status === 'matched') {
+        setMatchmakeState('idle');
+        connectToRoom(res.roomCode);
+      } else {
+        showToast('Đang tìm đối thủ trên Cloudflare…');
+        window.setTimeout(async () => {
+          try {
+            const retry = await apiClient.matchmake(serverUrl, {
+              playerId: profile.id,
+              name: profile.name,
+              elo: profile.elo,
+              avatarColor: profile.avatarColor,
+              timeControl,
+              revealMode,
+            });
+            setMatchmakeState('idle');
+            if (retry.status === 'matched') connectToRoom(retry.roomCode);
+          } catch {
+            setMatchmakeState('idle');
+          }
+        }, 2500);
+      }
+    } catch {
+      setMatchmakeState('idle');
+      showToast('Không kết nối được máy chủ ghép cặp.');
     }
   };
 
@@ -651,1056 +822,1042 @@ export const App: React.FC = () => {
       const res = await apiClient.createRoom(serverUrl, {
         hostName: profile.name,
         hostElo: profile.elo,
-        timeControl: lobbyTimeControl,
-        revealMode: lobbyRevealMode,
-        isPublic: lobbyPublic,
+        timeControl,
+        revealMode,
+        isPublic: roomPublic,
       });
-      connectToRoom(res.code, 'auto');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không tạo được phòng online.');
+      connectToRoom(res.code);
+    } catch {
+      showToast('Không tạo được phòng đấu trên Cloudflare.');
     }
   };
 
-  const handleQuickMatch = async () => {
+  // Tournament Actions
+  const handleJoinTournament = async (id: string) => {
     try {
-      setMatchmaking(true);
-      const res = await apiClient.matchmake(serverUrl, {
+      const res = await apiClient.joinTournament(serverUrl, id, {
+        playerId: profile.id,
+        name: profile.name,
+        elo: profile.elo,
+      });
+      setTournaments(res.tournaments);
+      showToast('Đã ghi danh tham gia giải đấu!');
+    } catch {
+      showToast('Cần kết nối Cloudflare để ghi danh giải đấu.');
+    }
+  };
+
+  const handlePlayTournament = async (id: string) => {
+    try {
+      const res = await apiClient.playTournament(serverUrl, id, {
         playerId: profile.id,
         name: profile.name,
         elo: profile.elo,
         avatarColor: profile.avatarColor,
-        timeControl: lobbyTimeControl,
-        revealMode: lobbyRevealMode,
       });
-      if (res.status === 'matched') {
-        setMatchmaking(false);
-        connectToRoom(res.roomCode, 'auto');
-      } else {
-        showToast('Đang tìm đối thủ ngang sức trên Cloudflare…');
-      }
-    } catch (err) {
-      setMatchmaking(false);
-      showToast(err instanceof Error ? err.message : 'Không kết nối được ghép nhanh.');
+      connectToRoom(res.roomCode);
+    } catch {
+      showToast('Không tìm được trận giải đấu lúc này.');
     }
   };
 
-  const handleSendChat = (text: string) => {
-    const clean = text.trim();
-    if (!clean || !roomWsRef.current) return;
-    roomWsRef.current.send(JSON.stringify({ type: 'chat', text: clean }));
-    setChatInput('');
+  // Vault Actions (Online + Local Fallback)
+  const handleCheckin = async () => {
+    if (wallet.checkedInToday) return;
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.claimCheckin(serverUrl, profile.id);
+        saveWalletLocal(res.wallet);
+        sfx.win();
+        triggerHaptic('success');
+        showToast(`Điểm danh +${res.coinsAdded} Xu, +${res.gemsAdded} Ngọc!`);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const dayIndex = wallet.checkinStreak % 7;
+    const reward = DAILY_STREAK_REWARDS[dayIndex];
+    const today = new Date().toISOString().slice(0, 10);
+    const next: WalletState = {
+      ...wallet,
+      coins: wallet.coins + reward.coins,
+      gems: wallet.gems + reward.gems,
+      checkinStreak: wallet.checkinStreak + 1,
+      lastCheckinDay: today,
+      checkedInToday: true,
+    };
+    saveWalletLocal(next);
+    sfx.win();
+    triggerHaptic('success');
+    showToast(`Điểm danh +${reward.coins} Xu, +${reward.gems} Ngọc!`);
   };
 
-  // Live online clocks
-  const { redLiveMs, blackLiveMs } = useMemo(() => {
-    if (!onlineRoom) return { redLiveMs: 0, blackLiveMs: 0 };
-    if (
-      onlineRoom.status !== 'playing' ||
-      onlineRoom.game.over ||
-      onlineRoom.timeControl === 'unlimited'
-    ) {
-      return { redLiveMs: onlineRoom.redTimeMs, blackLiveMs: onlineRoom.blackTimeMs };
+  const handleClaimQuest = async (questId: string) => {
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.claimQuest(serverUrl, profile.id, questId);
+        saveWalletLocal(res.wallet);
+        sfx.flip();
+        showToast('Đã nhận thưởng nhiệm vụ!');
+        return;
+      } catch {
+        // fallback
+      }
+    }
+    const target = wallet.quests.find((q) => q.id === questId);
+    if (!target || target.claimed || target.progress < target.target) return;
+    const next: WalletState = {
+      ...wallet,
+      coins: wallet.coins + target.rewardCoins,
+      gems: wallet.gems + target.rewardGems,
+      quests: wallet.quests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
+    };
+    saveWalletLocal(next);
+    sfx.flip();
+    showToast(`+${target.rewardCoins} Xu, +${target.rewardGems} Ngọc!`);
+  };
+
+  const handleOpenChest = async () => {
+    if (wallet.coins < CHEST_COST_COINS) {
+      showToast(`Cần ${CHEST_COST_COINS} Xu để mở Rương Bí Ẩn.`);
+      return;
+    }
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.openChest(serverUrl, profile.id);
+        saveWalletLocal(res.wallet);
+        setLastChestReward(res.reward);
+        sfx.win();
+        triggerHaptic('success');
+        return;
+      } catch {
+        // fallback
+      }
+    }
+    const reward = rollMysteryChestReward(wallet.owned);
+    const nextOwned = reward.item ? [...wallet.owned, reward.item.id] : wallet.owned;
+    const next: WalletState = {
+      ...wallet,
+      coins: wallet.coins - CHEST_COST_COINS + reward.coinsDelta,
+      gems: wallet.gems + reward.gemsDelta,
+      owned: Array.from(new Set(nextOwned)),
+    };
+    saveWalletLocal(next);
+    setLastChestReward(reward);
+    sfx.win();
+    triggerHaptic('success');
+  };
+
+  const handleBuyItem = async (itemId: string) => {
+    const item = findShopItem(itemId);
+    if (!item || wallet.owned.includes(itemId)) return;
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.buyShopItem(serverUrl, profile.id, itemId);
+        saveWalletLocal(res.wallet);
+        sfx.flip();
+        showToast(`Đã sở hữu & trang bị ${item.name}!`);
+        return;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Không đủ số dư.');
+        return;
+      }
+    }
+    if (item.currency === 'coins' && wallet.coins < item.price) {
+      showToast(`Cần ${item.price} Xu.`);
+      return;
+    }
+    if (item.currency === 'gems' && wallet.gems < item.price) {
+      showToast(`Cần ${item.price} Ngọc.`);
+      return;
+    }
+    const next: WalletState = {
+      ...wallet,
+      coins: item.currency === 'coins' ? wallet.coins - item.price : wallet.coins,
+      gems: item.currency === 'gems' ? wallet.gems - item.price : wallet.gems,
+      owned: [...wallet.owned, item.id],
+      equipped: { ...wallet.equipped, [item.slot]: item.id },
+    };
+    saveWalletLocal(next);
+    sfx.flip();
+    showToast(`Đã mua & trang bị ${item.name}!`);
+  };
+
+  const handleEquipItem = async (slot: CosmeticSlot, itemId: string) => {
+    if (!wallet.owned.includes(itemId)) return;
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.equipItem(serverUrl, profile.id, slot, itemId);
+        saveWalletLocal(res.wallet);
+        showToast('Đã thay trang bị mới!');
+        return;
+      } catch {
+        // fallback
+      }
+    }
+    saveWalletLocal({
+      ...wallet,
+      equipped: { ...wallet.equipped, [slot]: itemId },
+    });
+    showToast('Đã thay trang bị mới!');
+  };
+
+  // Clocks for online strips
+  const { redClockMs, blackClockMs } = useMemo(() => {
+    if (!onlineRoom) return { redClockMs: 0, blackClockMs: 0 };
+    if (onlineRoom.status !== 'playing' || onlineRoom.game.over || onlineRoom.timeControl === 'unlimited') {
+      return { redClockMs: onlineRoom.redTimeMs, blackClockMs: onlineRoom.blackTimeMs };
     }
     const elapsed = Math.max(0, clockNow - onlineRoom.lastTickAt);
     return {
-      redLiveMs:
+      redClockMs:
         onlineRoom.game.turn === 'red'
           ? Math.max(0, onlineRoom.redTimeMs - elapsed)
           : onlineRoom.redTimeMs,
-      blackLiveMs:
+      blackClockMs:
         onlineRoom.game.turn === 'black'
           ? Math.max(0, onlineRoom.blackTimeMs - elapsed)
           : onlineRoom.blackTimeMs,
     };
   }, [onlineRoom, clockNow]);
 
-  const topSeatSide: Side = flipped ? 'red' : 'black';
-  const bottomSeatSide: Side = flipped ? 'black' : 'red';
-  const topSeat = onlineRoom ? onlineRoom[topSeatSide] : null;
-  const bottomSeat = onlineRoom ? onlineRoom[bottomSeatSide] : null;
-  const topClockMs = topSeatSide === 'red' ? redLiveMs : blackLiveMs;
-  const bottomClockMs = bottomSeatSide === 'red' ? redLiveMs : blackLiveMs;
+  const topSide: Side = flipped ? 'red' : 'black';
+  const bottomSide: Side = flipped ? 'black' : 'red';
 
-  const isChecked = !activeGame.over && inCheck(activeGame.turn, activeGame.pieces);
-  const lastLog = activeGame.log.length ? activeGame.log[activeGame.log.length - 1] : null;
+  const sideSeat = (s: Side) => {
+    if (playMode === 'online' && onlineRoom) {
+      const seat = s === 'red' ? onlineRoom.red : onlineRoom.black;
+      return {
+        name: seat?.name ?? 'Đang chờ kỳ thủ…',
+        elo: seat?.elo ?? 1200,
+        color: seat?.avatarColor ?? (s === 'red' ? '#b33724' : '#37332e'),
+        clock: onlineRoom.timeControl === 'unlimited' ? null : s === 'red' ? redClockMs : blackClockMs,
+        frame: seat?.playerId === profile.id ? wallet.equipped.avatarFrame : ('none' as const),
+      };
+    }
+    if (playMode === 'bot') {
+      const isHuman = s === humanSide;
+      return {
+        name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]}`,
+        elo: isHuman ? profile.elo : botLevel === 'master' ? 1850 : botLevel === 'hard' ? 1600 : 1320,
+        color: isHuman ? profile.avatarColor : '#37332e',
+        clock: null,
+        frame: isHuman ? wallet.equipped.avatarFrame : ('none' as const),
+      };
+    }
+    return {
+      name: s === 'red' ? 'Bên Đỏ' : 'Bên Đen',
+      elo: 1200,
+      color: s === 'red' ? '#b33724' : '#37332e',
+      clock: null,
+      frame: 'none' as const,
+    };
+  };
+
+  const topInfo = sideSeat(topSide);
+  const bottomInfo = sideSeat(bottomSide);
+
+  const modeLabel =
+    playMode === 'online'
+      ? `Online · #${onlineRoom?.code ?? '---'}`
+      : playMode === 'puzzle'
+        ? `Cờ thế: ${activePuzzle.title}`
+        : playMode === 'hotseat'
+          ? '2 Người cùng máy'
+          : `Đấu Bot (${BOT_LEVEL_LABELS[botLevel]})`;
+
+  const navItems: Array<{ id: NavTab; icon: string; label: string }> = [
+    { id: 'play', icon: '♟️', label: 'Đấu' },
+    { id: 'compete', icon: '🏆', label: 'Thi đấu' },
+    { id: 'lobby', icon: '🌐', label: 'Sảnh' },
+    { id: 'vault', icon: '🎁', label: 'Kho quà' },
+    { id: 'profile', icon: '👤', label: 'Hồ sơ' },
+  ];
+
+  const handleShare = async () => {
+    const text =
+      playMode === 'online' && onlineRoom
+        ? `Mời vào bàn Cờ Úp Việt phòng #${onlineRoom.code} trên ${serverUrl}`
+        : `Ván Cờ Úp Việt (${liveGame.log.length} nước) — ${exportMatchJson(liveGame).slice(0, 120)}`;
+    await nativeShare('Cờ Úp Việt Studio', text);
+    showToast('Đã sao chép / chia sẻ liên kết ván cờ!');
+  };
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-seal">帥</div>
-          <div className="brand-text">
-            <h1>Cờ Úp Việt</h1>
-            <span>
-              {platform === 'apple'
-                ? 'Phiên bản Apple Native'
-                : platform === 'android'
-                  ? 'Phiên bản Android Native'
-                  : 'Web & Đa Nền Tảng'}{' '}
-              · {serverStatus === 'online' ? 'Cloudflare Online' : 'Chế độ Offline'}
-            </span>
+    <div className={`studio-shell${navTab === 'play' ? ' in-play-mobile' : ''}`}>
+      {/* Desktop Left Sidebar */}
+      <aside className="studio-rail">
+        <div className="rail-brand">
+          <div className="rail-crest">將</div>
+          <div>
+            <div className="rail-title">Cờ Úp Việt</div>
+            <div className="rail-sub">Studio v2.0 · Chuẩn Việt Nam</div>
           </div>
         </div>
 
-        <nav className="nav-tabs" aria-label="Điều hướng chính">
-          <button
-            type="button"
-            className={`nav-tab${navTab === 'play' ? ' active' : ''}`}
-            onClick={() => setNavTab('play')}
-          >
-            Bàn Cờ
-          </button>
-          <button
-            type="button"
-            className={`nav-tab${navTab === 'lobby' ? ' active' : ''}`}
-            onClick={() => setNavTab('lobby')}
-          >
-            Sảnh Online
-          </button>
-          <button
-            type="button"
-            className={`nav-tab${navTab === 'leaderboard' ? ' active' : ''}`}
-            onClick={() => setNavTab('leaderboard')}
-          >
-            Xếp Hạng
-          </button>
-          <button
-            type="button"
-            className={`nav-tab${navTab === 'puzzles' ? ' active' : ''}`}
-            onClick={() => setNavTab('puzzles')}
-          >
-            Cờ Thế ({solvedPuzzles.length}/{CO_UP_PUZZLES.length})
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setMuted((m) => !m)}
-            title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-          >
-            {muted ? '🔇' : '🔊'}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => {
-              setServerDraft(serverUrl);
-              setSettingsOpen(true);
-            }}
-          >
-            ⚙ Cài đặt
-          </button>
+        <nav className="rail-nav" aria-label="Điều hướng chính">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`rail-btn${navTab === item.id ? ' active' : ''}`}
+              onClick={() => setNavTab(item.id)}
+            >
+              <span>{item.icon}</span>
+              <span>{item.label}</span>
+            </button>
+          ))}
         </nav>
-      </header>
 
-      {toast && (
-        <div
-          className="card"
-          style={{
-            marginBottom: 10,
-            padding: '9px 14px',
-            borderColor: 'var(--red)',
-            fontWeight: 700,
-          }}
-        >
-          {toast}
-        </div>
-      )}
+        <div className="rail-foot">
+          <div className="rail-wallet">
+            <span className="currency-chip">🪙 {wallet.coins}</span>
+            <span className="currency-chip">💎 {wallet.gems}</span>
+          </div>
 
-      {navTab === 'play' && (
-        <>
-          <div className="status-bar">
-            <span className={`turn-pill${activeGame.over ? ' over' : ''}`}>
-              <span
-                className={`turn-dot ${
-                  activeGame.over ? activeGame.winner || 'draw' : activeGame.turn
-                }`}
-              />
-              {activeGame.over
-                ? activeGame.winner
-                  ? `${sideName(activeGame.winner)} thắng!`
-                  : 'Hòa!'
-                : botThinking
-                  ? 'Bot đang suy nghĩ...'
-                  : `Lượt ${sideName(activeGame.turn)} đi${isChecked ? ' — đang bị chiếu!' : ''}`}
-            </span>
-
-            <div className="badges">
-              <span className="badge">
-                Chế độ:{' '}
-                <b>
-                  {playMode === 'online'
-                    ? `Online (${onlineRoom?.code})`
-                    : playMode === 'bot'
-                      ? 'Chơi với Bot'
-                      : playMode === 'puzzle'
-                        ? activePuzzle.title
-                        : '2 người tại chỗ'}
-                </b>
-              </span>
-              {playMode === 'bot' && (
-                <span className="badge">
-                  Cấp độ: <b>{BOT_LEVEL_LABELS[botLevel]}</b>
-                </span>
-              )}
-              <span className="badge">
-                Ăn quân úp:{' '}
-                <b>
-                  {activeGame.revealMode === 'flip'
-                    ? 'Lật quân ăn'
-                    : activeGame.revealMode === 'capturer'
-                      ? 'Chỉ người ăn thấy'
-                      : 'Giấu đến hết ván'}
-                </b>
-              </span>
-              <span className="badge">
-                Chưa ăn quân: <b>{activeGame.noCapPlies}</b>/{NO_CAP_LIMIT} lượt
-              </span>
+          <div
+            className="rail-profile-card"
+            onClick={() => setNavTab('profile')}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => e.key === 'Enter' && setNavTab('profile')}
+          >
+            <AvatarWithFrame
+              name={profile.name}
+              color={profile.avatarColor}
+              frame={wallet.equipped.avatarFrame}
+              size={36}
+            />
+            <div className="rail-profile-meta">
+              <span className="rail-profile-name">{profile.name}</span>
+              <RankBadge elo={profile.elo} compact />
             </div>
           </div>
 
-          {playMode === 'bot' && (
-            <section className="level-bar" aria-label="Chọn cấp độ bot">
-              <div className="level-bar-head">
-                <span className="level-bar-title">Cấp độ bot — chọn trực tiếp</span>
-                <span className="level-bar-now">
-                  Đang chọn: <b>{BOT_LEVEL_LABELS[botLevel]}</b>
-                </span>
-              </div>
-              <div className="level-btns">
-                {(
-                  [
-                    ['easy', 'Dễ', 'Tính nông, dễ thắng'],
-                    ['medium', 'Trung bình', 'Tính 2 lớp nước'],
-                    ['hard', 'Khó', 'Quiescence + Bảng thế'],
-                    ['master', 'Đại sư', 'Tìm sâu + Suy luận úp'],
-                  ] as const
-                ).map(([lv, label, sub]) => (
-                  <button
-                    key={lv}
-                    type="button"
-                    className={`level-btn${botLevel === lv ? ' active' : ''}`}
-                    onClick={() => setBotLevel(lv)}
-                  >
-                    <span>{label}</span>
-                    <span className="lb-sub">{sub}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
+          <div className={`server-pill ${serverStatus}`}>
+            <span className="dot" />
+            <span>
+              {serverStatus === 'online'
+                ? 'Cloudflare Online'
+                : serverStatus === 'offline'
+                  ? 'Chế độ Offline'
+                  : 'Đang kết nối…'}
+            </span>
+          </div>
+        </div>
+      </aside>
 
-          {playMode === 'puzzle' && (
-            <section className="card" style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                <div>
-                  <strong>
-                    {activePuzzle.title} ({activePuzzle.difficulty})
-                  </strong>
-                  <p className="hint-note" style={{ marginTop: 4 }}>
-                    {activePuzzle.description}
-                  </p>
-                  {puzzleBanner && (
-                    <p style={{ margin: '6px 0 0', fontWeight: 700, color: 'var(--red)' }}>
-                      {puzzleBanner}
-                    </p>
-                  )}
-                </div>
-                <div className="btn-row" style={{ flex: 'none' }}>
-                  <button type="button" className="btn" onClick={() => startPuzzle(activePuzzle)}>
-                    Làm lại thế này
-                  </button>
-                  <button type="button" className="btn" onClick={() => setNavTab('puzzles')}>
-                    Chọn thế khác
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
+      {/* Mobile Compact Topbar */}
+      <header className="mobile-topbar">
+        <div className="mobile-brand">
+          <span className="rail-crest">將</span>
+          <span>Cờ Úp Việt</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span className="currency-chip">🪙 {wallet.coins}</span>
+          <span className="currency-chip">💎 {wallet.gems}</span>
+          <span className={`server-pill ${serverStatus}`} title="Trạng thái máy chủ Cloudflare">
+            <span className="dot" />
+          </span>
+        </div>
+      </header>
 
-          <div className="layout">
-            <div className="board-col">
-              {playMode === 'online' && onlineRoom && (
-                <div
-                  className={`seat-strip${
-                    onlineRoom.status === 'playing' &&
-                    !onlineRoom.game.over &&
-                    onlineRoom.game.turn === topSeatSide
-                      ? ' active-turn'
-                      : ''
-                  }`}
+      {/* Main Content Area */}
+      <main className="studio-main">
+        {navTab === 'play' && (
+          <div className="play-workspace">
+            <section className="board-column">
+              {/* Top Mode & 2D/3D Bar */}
+              <div className="play-head-bar">
+                <button
+                  type="button"
+                  className="mode-chip-btn"
+                  onClick={() => setSetupOpen(true)}
                 >
-                  <div className="seat-info">
-                    <div
-                      className="seat-avatar"
-                      style={{ background: topSeat?.avatarColor || '#666' }}
-                    >
-                      {(topSeat?.name || '?').slice(0, 1).toUpperCase()}
-                    </div>
-                    <div>
-                      <div className="seat-name">
-                        {topSeat ? topSeat.name : 'Đang chờ đối thủ…'}{' '}
-                        {topSeat && !topSeat.connected ? '(Mất kết nối)' : ''}
-                      </div>
-                      <div className="seat-meta">
-                        Phe {sideName(topSeatSide)} · Elo {topSeat?.elo ?? '—'}
-                      </div>
-                    </div>
-                  </div>
-                  {onlineRoom.timeControl !== 'unlimited' && (
-                    <div className={`clock-box${topClockMs < 30_000 ? ' low' : ''}`}>
-                      {formatClock(topClockMs)}
-                    </div>
-                  )}
+                  <span>⚙️</span>
+                  <span>{modeLabel}</span>
+                </button>
+                <div className="head-toggles">
+                  <button
+                    type="button"
+                    className={`pill-toggle${boardView === '3d' ? ' active' : ''}`}
+                    onClick={() => setBoardView((v) => (v === '2d' ? '3d' : '2d'))}
+                  >
+                    {boardView === '3d' ? '3D' : '2D'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-toggle"
+                    onClick={() => setFlipped((f) => !f)}
+                    title="Xoay bàn cờ"
+                  >
+                    ⇅
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-toggle"
+                    onClick={() => setMobileSheetOpen(true)}
+                  >
+                    📜
+                  </button>
                 </div>
-              )}
+              </div>
 
+              {/* Opponent Strip */}
+              <div
+                className={`player-strip${
+                  !displayedGame.over && displayedGame.turn === topSide ? ' active-turn' : ''
+                }`}
+              >
+                <div className="ps-left">
+                  <AvatarWithFrame
+                    name={topInfo.name}
+                    color={topInfo.color}
+                    frame={topInfo.frame}
+                    size={30}
+                  />
+                  <div className="ps-meta">
+                    <div className="ps-name-row">
+                      <span>{topInfo.name}</span>
+                      <RankBadge elo={topInfo.elo} compact />
+                    </div>
+                    <span className="ps-sub">
+                      {sideName(topSide)} ·{' '}
+                      {inCheck(topSide, displayedGame.pieces)
+                        ? 'Đang bị chiếu!'
+                        : botThinking && topSide !== humanSide && playMode === 'bot'
+                          ? 'Đang tính nước…'
+                          : displayedGame.turn === topSide && !displayedGame.over
+                            ? 'Đến lượt'
+                            : 'Chờ lượt'}
+                    </span>
+                  </div>
+                </div>
+                <div className="ps-right">
+                  {topInfo.clock !== null && (
+                    <span className={`clock-box${topInfo.clock < 30000 ? ' low' : ''}`}>
+                      {formatClock(topInfo.clock)}
+                    </span>
+                  )}
+                  <span className={`turn-dot ${topSide}`} />
+                </div>
+              </div>
+
+              {/* Center Board + Eval Bar */}
               <Board
-                game={activeGame}
+                game={displayedGame}
                 flipped={flipped}
-                selectedId={selectedId}
-                legalMoves={legalMoves}
-                hintMove={hintMove}
+                boardView={boardView}
+                boardSkin={wallet.equipped.boardSkin}
+                pieceSkin={wallet.equipped.pieceSkin}
+                captureEffect={wallet.equipped.captureEffect}
+                selectedId={isReplaying ? null : selectedId}
+                legalMoves={isReplaying ? [] : legalMoves}
+                hintMove={isReplaying ? null : hintMove}
                 showViSub={showViSub}
-                drawWarnText={pendingDrawMove?.warnText ?? null}
+                showEvalBar={showEvalBar && playMode !== 'online'}
+                evalData={evalData}
+                drawWarnText={pendingDrawMove?.reasonText ?? null}
                 onConfirmDrawWarn={() => {
-                  if (pendingDrawMove) {
-                    const { fromR, fromC, toR, toC } = pendingDrawMove;
-                    setPendingDrawMove(null);
-                    executeMove(fromR, fromC, toR, toC);
-                  }
+                  if (!pendingDrawMove) return;
+                  const mv = pendingDrawMove;
+                  setPendingDrawMove(null);
+                  executeMove(mv.fromR, mv.fromC, mv.toR, mv.toC);
                 }}
                 onCancelDrawWarn={() => setPendingDrawMove(null)}
                 onSquareTap={handleSquareTap}
                 onNewOrRematch={() => {
                   if (playMode === 'online') {
                     roomWsRef.current?.send(JSON.stringify({ type: 'rematch' }));
-                    showToast('Đã gửi yêu cầu tái đấu.');
                   } else if (playMode === 'puzzle') {
                     startPuzzle(activePuzzle);
                   } else {
-                    startNewLocalGame();
+                    startNewLocalGame(playMode);
                   }
                 }}
                 winActionLabel={
                   playMode === 'online'
-                    ? onlineRoom?.rematchVotes[
-                        onlineRoom.yourSeat === 'red' || onlineRoom.yourSeat === 'black'
-                          ? onlineRoom.yourSeat
-                          : 'red'
-                      ]
-                      ? 'Đang chờ đối thủ tái đấu…'
-                      : 'Tái đấu (Đổi bên)'
-                    : 'Chơi ván mới'
+                    ? 'Đấu lại'
+                    : playMode === 'puzzle'
+                      ? 'Giải lại'
+                      : 'Ván mới'
                 }
               />
 
-              {playMode === 'online' && onlineRoom && (
-                <div
-                  className={`seat-strip bottom${
-                    onlineRoom.status === 'playing' &&
-                    !onlineRoom.game.over &&
-                    onlineRoom.game.turn === bottomSeatSide
-                      ? ' active-turn'
-                      : ''
-                  }`}
-                >
-                  <div className="seat-info">
-                    <div
-                      className="seat-avatar"
-                      style={{ background: bottomSeat?.avatarColor || '#b33724' }}
-                    >
-                      {(bottomSeat?.name || '?').slice(0, 1).toUpperCase()}
+              {/* Player Strip */}
+              <div
+                className={`player-strip${
+                  !displayedGame.over && displayedGame.turn === bottomSide ? ' active-turn' : ''
+                }`}
+              >
+                <div className="ps-left">
+                  <AvatarWithFrame
+                    name={bottomInfo.name}
+                    color={bottomInfo.color}
+                    frame={bottomInfo.frame}
+                    size={30}
+                  />
+                  <div className="ps-meta">
+                    <div className="ps-name-row">
+                      <span>{bottomInfo.name}</span>
+                      <RankBadge elo={bottomInfo.elo} compact />
                     </div>
-                    <div>
-                      <div className="seat-name">
-                        {bottomSeat ? bottomSeat.name : 'Ghế trống'}{' '}
-                        {onlineRoom.yourSeat === bottomSeatSide ? '(Bạn)' : ''}
-                      </div>
-                      <div className="seat-meta">
-                        Phe {sideName(bottomSeatSide)} · Elo {bottomSeat?.elo ?? '—'}
-                      </div>
-                    </div>
+                    <span className="ps-sub">
+                      {sideName(bottomSide)} · Đã đi {displayedGame.log.length} nước
+                      {puzzleBanner ? ` · ${puzzleBanner}` : ''}
+                    </span>
                   </div>
-                  {onlineRoom.timeControl !== 'unlimited' && (
-                    <div className={`clock-box${bottomClockMs < 30_000 ? ' low' : ''}`}>
-                      {formatClock(bottomClockMs)}
-                    </div>
-                  )}
                 </div>
-              )}
-
-              {lastLog && (
-                <p className="last-move-note">
-                  Nước gần nhất ({sideName(lastLog.side)}): {lastLog.text}
-                </p>
-              )}
-              <p className="tap-tip">
-                Chạm vào quân để chọn — ô xanh là ô đi được, viền đỏ là ô ăn quân.
-              </p>
-            </div>
-
-            <div className="side-col">
-              {playMode !== 'online' ? (
-                <section className="card controls">
-                  <label>
-                    Chế độ chơi
-                    <select
-                      value={playMode}
-                      onChange={(e) => {
-                        const m = e.target.value as PlayMode;
-                        if (m === 'online') {
-                          setNavTab('lobby');
-                        } else if (m === 'puzzle') {
-                          startPuzzle(activePuzzle);
-                        } else {
-                          startNewLocalGame(m, revealMode, humanSide);
-                        }
-                      }}
-                    >
-                      <option value="bot">Chơi với Bot (AI suy luận ẩn)</option>
-                      <option value="hotseat">2 người tại chỗ — Đỏ và Đen</option>
-                      <option value="online">Đấu Online (Cloudflare)</option>
-                      <option value="puzzle">Giải Cờ Thế Cờ Úp</option>
-                    </select>
-                  </label>
-
-                  {playMode === 'bot' && (
-                    <label>
-                      Phe của bạn
-                      <select
-                        value={humanSide}
-                        onChange={(e) => {
-                          const s = e.target.value as Side;
-                          setHumanSide(s);
-                          startNewLocalGame('bot', revealMode, s);
-                        }}
-                      >
-                        <option value="red">Cầm Đỏ (Đi trước)</option>
-                        <option value="black">Cầm Đen (Bot đi trước)</option>
-                      </select>
-                    </label>
+                <div className="ps-right">
+                  {bottomInfo.clock !== null && (
+                    <span className={`clock-box${bottomInfo.clock < 30000 ? ' low' : ''}`}>
+                      {formatClock(bottomInfo.clock)}
+                    </span>
                   )}
+                  <span className={`turn-dot ${bottomSide}`} />
+                </div>
+              </div>
 
-                  <label>
-                    Khi ăn quân úp
-                    <select
-                      value={revealMode}
-                      onChange={(e) => {
-                        const rm = e.target.value as RevealMode;
-                        setRevealMode(rm);
-                        startNewLocalGame(playMode, rm, humanSide);
-                      }}
-                    >
-                      <option value="flip">Lật quân ăn — công khai cho cả hai bên</option>
-                      <option value="capturer">Chỉ người ăn thấy — chuẩn giải đấu</option>
-                      <option value="hide">Không lật quân ăn — giấu đến hết ván</option>
-                    </select>
-                  </label>
+              {/* Replay Scrubber */}
+              <ReplayBar
+                totalPlies={liveGame.log.length}
+                viewPly={viewPly}
+                onChangePly={setViewPly}
+              />
 
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => startNewLocalGame()}
-                    >
-                      Ván mới
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={undoStack.length === 0 || botThinking}
-                      onClick={() => {
-                        const steps = playMode === 'bot' ? Math.min(2, undoStack.length) : 1;
-                        const prev = undoStack[undoStack.length - steps];
-                        setUndoStack((s) => s.slice(0, s.length - steps));
-                        setLocalGame(prev);
-                        setSelectedId(null);
-                        setLegalMoves([]);
-                        setPuzzleBanner(null);
-                      }}
-                    >
-                      Đi lại
-                    </button>
-                  </div>
-
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={botThinking || activeGame.over}
-                      onClick={() => void handleHint()}
-                    >
-                      Gợi ý nước
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setFlipped((f) => !f)}
-                    >
-                      Xoay bàn cờ
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={async () => {
-                        const fen = toJieqiFen(activeGame);
-                        await nativeShare('Jieqi FEN — Cờ Úp Việt', fen);
-                        showToast('Đã sao chép Jieqi FEN (chuẩn PikaJieQi/JieqiBox).');
-                      }}
-                    >
-                      Chép FEN
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={async () => {
-                        await nativeShare('Biên bản ván đấu Cờ Úp Việt', exportMatchJson(activeGame));
-                        showToast('Đã sao chép biên bản JSON.');
-                      }}
-                    >
-                      Xuất JSON
-                    </button>
-                  </div>
-                </section>
-              ) : (
-                onlineRoom && (
-                  <section className="card controls">
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div>
-                        <strong>Phòng {onlineRoom.code}</strong>
-                        <span className="hint-note" style={{ display: 'block' }}>
-                          {TIME_CONTROLS[onlineRoom.timeControl]?.label} · Khán giả:{' '}
-                          {onlineRoom.spectatorsCount}
-                        </span>
-                      </div>
+              {/* Action Toolbar */}
+              <div className="play-actions-row">
+                <div className="play-actions-left">
+                  {playMode !== 'online' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => startNewLocalGame(playMode === 'puzzle' ? 'bot' : playMode)}
+                      >
+                        Ván mới
+                      </button>
                       <button
                         type="button"
                         className="btn"
-                        style={{ flex: 'none' }}
-                        onClick={async () => {
-                          await nativeShare(
-                            'Mời đấu Cờ Úp Việt',
-                            `Vào phòng Cờ Úp Việt mã: ${onlineRoom.code}`,
-                          );
-                          showToast(`Đã sao chép mã phòng ${onlineRoom.code}`);
+                        disabled={undoStack.length === 0 || botThinking}
+                        onClick={() => {
+                          const steps =
+                            playMode === 'bot' ? Math.min(2, undoStack.length) : 1;
+                          const prev = undoStack[undoStack.length - steps];
+                          setUndoStack((s) => s.slice(0, s.length - steps));
+                          setLocalGame(prev);
+                          setSelectedId(null);
+                          setLegalMoves([]);
+                          setViewPly(null);
                         }}
                       >
-                        Mời bạn ({onlineRoom.code})
+                        Đi lại
                       </button>
-                    </div>
-
-                    {onlineRoom.drawOfferBy &&
-                      onlineRoom.drawOfferBy !== onlineRoom.yourSeat &&
-                      (onlineRoom.yourSeat === 'red' || onlineRoom.yourSeat === 'black') && (
-                        <div className="card" style={{ borderColor: 'var(--gold)', padding: 10 }}>
-                          <p style={{ margin: '0 0 8px', fontWeight: 700 }}>
-                            Đối thủ đề nghị HÒA ván này:
-                          </p>
-                          <div className="btn-row">
-                            <button
-                              type="button"
-                              className="btn primary"
-                              onClick={() =>
-                                roomWsRef.current?.send(
-                                  JSON.stringify({ type: 'respond_draw', accept: true }),
-                                )
-                              }
-                            >
-                              Đồng ý hòa
-                            </button>
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() =>
-                                roomWsRef.current?.send(
-                                  JSON.stringify({ type: 'respond_draw', accept: false }),
-                                )
-                              }
-                            >
-                              Từ chối
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                    <div className="btn-row">
+                      <button type="button" className="btn" onClick={() => void handleHint()}>
+                        Gợi ý
+                      </button>
+                    </>
+                  ) : (
+                    <>
                       <button
                         type="button"
                         className="btn"
-                        onClick={() => setFlipped((f) => !f)}
+                        disabled={!onlineRoom || onlineRoom.status !== 'playing'}
+                        onClick={() =>
+                          roomWsRef.current?.send(JSON.stringify({ type: 'offer_draw' }))
+                        }
                       >
-                        Xoay bàn
+                        Cầu hòa
                       </button>
-                      {(onlineRoom.yourSeat === 'red' || onlineRoom.yourSeat === 'black') &&
-                        !onlineRoom.game.over &&
-                        onlineRoom.status === 'playing' && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => {
-                                roomWsRef.current?.send(JSON.stringify({ type: 'offer_draw' }));
-                                showToast('Đã gửi lời đề nghị hòa.');
-                              }}
-                            >
-                              Xin hòa
-                            </button>
-                            <button
-                              type="button"
-                              className="btn danger"
-                              onClick={() => {
-                                roomWsRef.current?.send(JSON.stringify({ type: 'resign' }));
-                              }}
-                            >
-                              Đầu hàng
-                            </button>
-                          </>
-                        )}
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!onlineRoom || onlineRoom.status !== 'playing'}
+                        onClick={() =>
+                          roomWsRef.current?.send(JSON.stringify({ type: 'resign' }))
+                        }
+                      >
+                        Nhận thua
+                      </button>
                       <button type="button" className="btn" onClick={leaveOnlineRoom}>
                         Rời phòng
                       </button>
-                    </div>
+                    </>
+                  )}
+                </div>
 
-                    <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8 }}>
-                      <strong style={{ fontSize: '0.88rem' }}>Trò chuyện trong bàn</strong>
-                      <div className="chat-list" style={{ marginTop: 6 }}>
-                        {onlineRoom.chat.length === 0 ? (
-                          <span className="hint-note">Chưa có tin nhắn.</span>
-                        ) : (
-                          onlineRoom.chat.map((c: ChatMessage) => (
-                            <div key={c.id}>
-                              <strong
-                                style={{
-                                  color: c.senderSide === 'red' ? 'var(--red)' : 'var(--ink)',
-                                }}
-                              >
-                                {c.senderName}:
-                              </strong>{' '}
-                              {c.text}
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      <div className="chat-quick">
-                        {QUICK_CHATS.map((q) => (
+                <div className="play-actions-right">
+                  {onlineRoom?.drawOfferBy && onlineRoom.drawOfferBy !== onlineRoom.yourSeat && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() =>
+                        roomWsRef.current?.send(
+                          JSON.stringify({ type: 'respond_draw', accept: true }),
+                        )
+                      }
+                    >
+                      Chấp nhận hòa
+                    </button>
+                  )}
+                  <button type="button" className="btn" onClick={() => void handleShare()}>
+                    Chia sẻ
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Desktop Right Inspector */}
+            <aside className="desktop-inspector">
+              <div className="seg-bar">
+                <button
+                  type="button"
+                  className={`seg-btn${inspectorTab === 'pieces' ? ' active' : ''}`}
+                  onClick={() => setInspectorTab('pieces')}
+                >
+                  Quân lật & Đã ăn
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn${inspectorTab === 'log' ? ' active' : ''}`}
+                  onClick={() => setInspectorTab('log')}
+                >
+                  Biên bản ({liveGame.log.length})
+                </button>
+              </div>
+
+              {inspectorTab === 'pieces' ? (
+                <>
+                  <SidePanel
+                    side={topSide}
+                    whoLabel={topInfo.name}
+                    game={displayedGame}
+                    viewer={activeViewer}
+                  />
+                  <SidePanel
+                    side={bottomSide}
+                    whoLabel={bottomInfo.name}
+                    game={displayedGame}
+                    viewer={activeViewer}
+                  />
+                </>
+              ) : (
+                <section className="card">
+                  <div className="section-head">
+                    <h3>Biên bản nước đi</h3>
+                    {isReplaying && (
+                      <button
+                        type="button"
+                        className="btn slim"
+                        onClick={() => setViewPly(null)}
+                      >
+                        Về hiện tại
+                      </button>
+                    )}
+                  </div>
+                  <div className="log-list">
+                    {liveGame.log.length === 0 ? (
+                      <p className="hint-note">Chưa có nước đi nào.</p>
+                    ) : (
+                      liveGame.log.map((m) => (
+                        <div
+                          key={m.ply}
+                          className={`log-row${viewPly === m.ply ? ' active' : ''}`}
+                          onClick={() => setViewPly(m.ply)}
+                        >
+                          <span>
+                            #{m.ply} · {m.side === 'red' ? 'Đỏ' : 'Đen'}
+                          </span>
+                          <strong>{m.text}</strong>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {playMode === 'online' && onlineRoom && (
+                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+                      <p className="hint-note" style={{ marginBottom: 6 }}>
+                        Trò chuyện phòng #{onlineRoom.code}
+                      </p>
+                      <div className="chips" style={{ marginBottom: 8 }}>
+                        {QUICK_CHATS.map((qc) => (
                           <button
-                            key={q}
+                            key={qc}
                             type="button"
-                            className="chat-chip"
-                            onClick={() => handleSendChat(q)}
+                            className="chip"
+                            onClick={() =>
+                              roomWsRef.current?.send(JSON.stringify({ type: 'chat', text: qc }))
+                            }
                           >
-                            {q}
+                            {qc}
                           </button>
                         ))}
                       </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                      <div className="btn-row">
                         <input
                           className="input-box"
                           value={chatInput}
+                          placeholder="Nhắn với đối thủ…"
                           onChange={(e) => setChatInput(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSendChat(chatInput);
+                            if (e.key === 'Enter' && chatInput.trim()) {
+                              roomWsRef.current?.send(
+                                JSON.stringify({ type: 'chat', text: chatInput.trim() }),
+                              );
+                              setChatInput('');
+                            }
                           }}
-                          placeholder="Nhắn với đối thủ..."
                         />
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ flex: 'none' }}
-                          onClick={() => handleSendChat(chatInput)}
-                        >
-                          Gửi
-                        </button>
                       </div>
                     </div>
-                  </section>
-                )
+                  )}
+                </section>
               )}
+            </aside>
+          </div>
+        )}
 
-              <SidePanel
-                side="black"
-                whoLabel={
-                  playMode === 'online'
-                    ? onlineRoom?.black?.name || 'Đang chờ'
-                    : playMode === 'bot' && humanSide === 'red'
-                      ? 'Bot'
-                      : playMode === 'bot'
-                        ? 'Bạn'
-                        : 'Người chơi 2'
-                }
-                game={activeGame}
-                viewer={activeViewer}
-              />
+        {navTab === 'compete' && (
+          <TournamentView
+            profile={profile}
+            tournaments={tournaments}
+            leaderboard={leaderboard}
+            recentMatches={recentMatches}
+            solvedPuzzles={solvedPuzzles}
+            onRefresh={() => void refreshCompeteData()}
+            onJoinTournament={(id) => void handleJoinTournament(id)}
+            onPlayTournament={(id) => void handlePlayTournament(id)}
+            onStartPuzzle={startPuzzle}
+          />
+        )}
 
-              <SidePanel
-                side="red"
-                whoLabel={
-                  playMode === 'online'
-                    ? onlineRoom?.red?.name || 'Đang chờ'
-                    : playMode === 'bot' && humanSide === 'red'
-                      ? 'Bạn'
-                      : playMode === 'bot'
-                        ? 'Bot'
-                        : 'Người chơi 1'
-                }
-                game={activeGame}
-                viewer={activeViewer}
-              />
+        {navTab === 'lobby' && (
+          <div className="page-section stack-gap">
+            <div className="grid-2">
+              <section className="card controls">
+                <h2>Ghép trận & Tạo phòng</h2>
+                <p className="hint-note">
+                  Chơi cờ úp thời gian thực qua WebSocket Durable Objects trên Cloudflare.
+                </p>
+
+                <label className="hint-note">
+                  Đồng hồ:
+                  <select
+                    className="input-box"
+                    style={{ marginTop: 4 }}
+                    value={timeControl}
+                    onChange={(e) => setTimeControl(e.target.value as TimeControlId)}
+                  >
+                    {Object.values(TIME_CONTROLS).map((tc) => (
+                      <option key={tc.id} value={tc.id}>
+                        {tc.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="hint-note">
+                  Luật lật quân:
+                  <select
+                    className="input-box"
+                    style={{ marginTop: 4 }}
+                    value={revealMode}
+                    onChange={(e) => setRevealMode(e.target.value as RevealMode)}
+                  >
+                    <option value="flip">Lật ngay khi đi</option>
+                    <option value="capturer">Chỉ người ăn biết quân úp</option>
+                    <option value="hide">Úp kín suốt ván</option>
+                  </select>
+                </label>
+
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={roomPublic}
+                    onChange={(e) => setRoomPublic(e.target.checked)}
+                  />
+                  Hiện phòng công khai ngoài sảnh
+                </label>
+
+                <div className="btn-row" style={{ marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={matchmakeState === 'searching'}
+                    onClick={() => void handleQuickMatchmake()}
+                  >
+                    {matchmakeState === 'searching' ? 'Đang tìm đối thủ…' : '⚡ Tự ghép nhanh'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleCreateRoom()}
+                  >
+                    + Tạo phòng mới
+                  </button>
+                </div>
+
+                <div className="btn-row" style={{ marginTop: 6 }}>
+                  <input
+                    className="input-box"
+                    style={{ flex: 1 }}
+                    value={joinCode}
+                    placeholder="Nhập mã phòng (VD: CUP888)…"
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => connectToRoom(joinCode)}
+                  >
+                    Vào
+                  </button>
+                </div>
+              </section>
 
               <section className="card">
-                <h3>Lịch sử nước đi ({activeGame.log.length})</h3>
-                {activeGame.log.length === 0 ? (
-                  <p className="hint-note">Chưa có nước đi nào.</p>
+                <div className="section-head">
+                  <h2>Phòng đang mở ({publicRooms.length})</h2>
+                  <button
+                    type="button"
+                    className="btn slim"
+                    onClick={() => void refreshLobbyRooms()}
+                  >
+                    Làm mới
+                  </button>
+                </div>
+                {publicRooms.length === 0 ? (
+                  <p className="hint-note">
+                    Chưa có phòng chờ — hãy bấm "Tạo phòng mới" hoặc "Tự ghép nhanh".
+                  </p>
                 ) : (
-                  <ol className="history">
-                    {[...activeGame.log].reverse().map((m) => (
-                      <li key={m.ply}>
-                        <span className={`mv-${m.side}`}>
-                          #{m.ply} {sideName(m.side)}:
-                        </span>{' '}
-                        {m.text}
-                      </li>
+                  <div className="room-list">
+                    {publicRooms.map((r) => (
+                      <div key={r.code} className="room-item">
+                        <div>
+                          <strong>#{r.code}</strong> · {r.hostName} ({r.hostElo})
+                          <div className="hint-note">
+                            {TIME_CONTROLS[r.timeControl]?.label ?? r.timeControl} ·{' '}
+                            {r.status === 'waiting' ? 'Đang chờ' : 'Đang đấu'} · {r.playersCount}/2
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn primary slim"
+                          onClick={() =>
+                            connectToRoom(r.code, r.playersCount >= 2 ? 'spectator' : 'auto')
+                          }
+                        >
+                          {r.playersCount >= 2 ? 'Xem' : 'Vào đấu'}
+                        </button>
+                      </div>
                     ))}
-                  </ol>
+                  </div>
                 )}
               </section>
             </div>
           </div>
+        )}
 
-          <section className="card rules-summary">
-            <h2>Luật Cờ Úp Việt — Tóm tắt chuẩn</h2>
-            <ul>
-              <li>
-                <b>Xếp quân & Nước đầu:</b> Trừ 2 Tướng ngửa mặt, 30 quân còn lại úp và xáo ngẫu
-                nhiên. Nước đầu tiên quân úp đi theo vị trí đang đứng rồi tự lật ngửa.
-              </li>
-              <li>
-                <b>Sĩ & Tượng sau khi lật:</b> Sĩ được ra khỏi cung đi chéo khắp bàn; Tượng được qua
-                sông (vẫn bị cản mắt Tượng).
-              </li>
-              <li>
-                <b>Luật Hòa & Chiếu dai:</b> Hòa khi 120 lượt (60 nước mỗi bên) không ăn quân, hết
-                quân chiếu bí, hoặc lặp thế cờ 3 lần. Bên chiếu liên tục không đổi nước trong vòng
-                lặp bị <b>xử thua chiếu dai</b>.
-              </li>
-              <li>
-                <b>Công bằng tuyệt đối:</b> Khi đấu Online, Cloudflare Durable Objects giữ kín mặt
-                quân úp ở server; Bot offline dùng AI Information-Set không bao giờ nhìn trộm quân úp.
-              </li>
-            </ul>
-          </section>
-        </>
-      )}
+        {navTab === 'vault' && (
+          <VaultView
+            wallet={wallet}
+            lastChestReward={lastChestReward}
+            onDismissChestReward={() => setLastChestReward(null)}
+            onCheckin={() => void handleCheckin()}
+            onClaimQuest={(id) => void handleClaimQuest(id)}
+            onOpenChest={() => void handleOpenChest()}
+            onBuyItem={(id) => void handleBuyItem(id)}
+            onEquipItem={(slot, id) => void handleEquipItem(slot, id)}
+          />
+        )}
 
-      {navTab === 'lobby' && (
-        <div className="grid-2">
-          <section className="card controls">
-            <h2>Hồ sơ kỳ thủ & Ghép bàn Online</h2>
-            <label>
-              Tên hiển thị
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="input-box"
-                  value={profile.name}
-                  onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                />
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ flex: 'none' }}
-                  onClick={() => void syncProfileWithBackend(serverUrl, profile)}
-                >
-                  Lưu
-                </button>
-              </div>
-            </label>
-            <p className="hint-note">
-              Elo hiện tại: <b>{profile.elo}</b> · Thắng {profile.wins} / Hòa {profile.draws} / Thua{' '}
-              {profile.losses}
-            </p>
+        {navTab === 'profile' && (
+          <ProfileView
+            profile={profile}
+            wallet={wallet}
+            serverUrl={serverUrl}
+            serverStatus={serverStatus}
+            boardView={boardView}
+            colorMode={colorMode}
+            showViSub={showViSub}
+            showEvalBar={showEvalBar}
+            muted={muted}
+            onChangeName={(name) => {
+              const next = { ...profile, name };
+              setProfile(next);
+              localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+              void syncWithBackend(serverUrl, next);
+              showToast('Đã cập nhật tên kỳ thủ!');
+            }}
+            onSaveServerUrl={(url) => {
+              const nextUrl = setSavedServerUrl(url);
+              setServerUrl(nextUrl);
+              showToast(`Đã chuyển máy chủ tới ${nextUrl}`);
+            }}
+            onChangeBoardView={setBoardView}
+            onChangeColorMode={setColorMode}
+            onToggleViSub={setShowViSub}
+            onToggleEvalBar={setShowEvalBar}
+            onToggleMuted={setMuted}
+          />
+        )}
+      </main>
 
-            <label>
-              Thời gian ván đấu
-              <select
-                value={lobbyTimeControl}
-                onChange={(e) => setLobbyTimeControl(e.target.value as TimeControlId)}
-              >
-                {Object.values(TIME_CONTROLS).map((tc) => (
-                  <option key={tc.id} value={tc.id}>
-                    {tc.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+      {/* Mobile Bottom 5-Tab Navigation */}
+      <nav className="mobile-bottom-nav" aria-label="Menu di động">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`mb-btn${navTab === item.id ? ' active' : ''}`}
+            onClick={() => setNavTab(item.id)}
+          >
+            <span className="mb-ico">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
 
-            <label>
-              Luật ăn quân úp
-              <select
-                value={lobbyRevealMode}
-                onChange={(e) => setLobbyRevealMode(e.target.value as RevealMode)}
-              >
-                <option value="flip">Lật quân ăn (Phổ biến)</option>
-                <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
-                <option value="hide">Không lật quân ăn (Giấu tới hết ván)</option>
-              </select>
-            </label>
-
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={lobbyPublic}
-                onChange={(e) => setLobbyPublic(e.target.checked)}
-              />
-              Hiển thị phòng trong sảnh công khai
-            </label>
-
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn primary"
-                disabled={matchmaking}
-                onClick={() => void handleQuickMatch()}
-              >
-                {matchmaking ? 'Đang tìm đối thủ…' : 'Ghép nhanh ngẫu nhiên'}
-              </button>
-              <button type="button" className="btn" onClick={() => void handleCreateRoom()}>
-                Tạo phòng mới
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-              <input
-                className="input-box"
-                value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                placeholder="Nhập mã phòng (vd: A7K9P2)"
-              />
-              <button
-                type="button"
-                className="btn"
-                style={{ flex: 'none' }}
-                onClick={() => connectToRoom(joinCodeInput, 'auto')}
-              >
-                Vào phòng
-              </button>
-            </div>
-          </section>
-
-          <section className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <h2 style={{ margin: 0 }}>Danh sách phòng đang mở</h2>
-              <button
-                type="button"
-                className="btn"
-                style={{ flex: 'none', padding: '6px 12px' }}
-                onClick={async () => {
-                  try {
-                    const res = await apiClient.listRooms(serverUrl);
-                    setPublicRooms(res.rooms);
-                  } catch {
-                    showToast('Không tải được danh sách phòng.');
-                  }
-                }}
-              >
-                Làm mới
-              </button>
-            </div>
-
-            {publicRooms.length === 0 ? (
-              <p className="hint-note">
-                Chưa có phòng công khai nào. Bạn có thể bấm “Tạo phòng mới” hoặc “Ghép nhanh”.
-              </p>
-            ) : (
-              <div className="room-list">
-                {publicRooms.map((rm) => (
-                  <div key={rm.code} className="room-item">
-                    <div>
-                      <strong>
-                        Phòng {rm.code} · {rm.hostName} ({rm.hostElo})
-                      </strong>
-                      <div className="hint-note">
-                        {TIME_CONTROLS[rm.timeControl]?.label} ·{' '}
-                        {rm.status === 'waiting' ? 'Đang chờ đối thủ' : 'Đang thi đấu'} (
-                        {rm.playersCount}/2 người, {rm.spectatorsCount} xem)
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className={`btn${rm.status === 'waiting' ? ' primary' : ''}`}
-                      style={{ flex: 'none' }}
-                      onClick={() =>
-                        connectToRoom(rm.code, rm.status === 'waiting' ? 'auto' : 'spectator')
-                      }
-                    >
-                      {rm.status === 'waiting' ? 'Vào đấu' : 'Xem (Khán giả)'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {navTab === 'leaderboard' && (
-        <div className="grid-2">
-          <section className="card">
-            <h2>Bảng Xếp Hạng Elo</h2>
-            {leaderboard.length === 0 ? (
-              <p className="hint-note">Chưa có dữ liệu xếp hạng trên máy chủ.</p>
-            ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Kỳ thủ</th>
-                    <th>Elo</th>
-                    <th>T / H / B</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {leaderboard.map((e, idx) => (
-                    <tr key={e.id}>
-                      <td>{idx + 1}</td>
-                      <td>
-                        <strong>{e.name}</strong>
-                      </td>
-                      <td>
-                        <b>{e.elo}</b>
-                      </td>
-                      <td>
-                        {e.wins} / {e.draws} / {e.losses}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-
-          <section className="card">
-            <h2>Ván đấu Online gần đây</h2>
-            {recentMatches.length === 0 ? (
-              <p className="hint-note">Chưa có ván đấu online hoàn thành.</p>
-            ) : (
-              <div className="room-list">
-                {recentMatches.map((m) => (
-                  <div key={m.id} className="room-item">
-                    <div>
-                      <strong>
-                        {m.redName} (Đỏ) vs {m.blackName} (Đen)
-                      </strong>
-                      <div className="hint-note">
-                        {m.winner ? `${sideName(m.winner)} thắng` : 'Hòa'} · {m.movesCount} lượt ·{' '}
-                        {m.reason}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {navTab === 'puzzles' && (
-        <div className="grid-2">
-          {CO_UP_PUZZLES.map((puz) => {
-            const done = solvedPuzzles.includes(puz.id);
-            return (
-              <section key={puz.id} className="card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  <h3 style={{ margin: 0 }}>{puz.title}</h3>
-                  <span className="badge">
-                    {done ? '✅ Đã giải' : puz.difficulty}
-                  </span>
-                </div>
-                <p className="hint-note" style={{ margin: '8px 0 12px' }}>
-                  {puz.description}
-                </p>
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => startPuzzle(puz)}
-                >
-                  {done ? 'Giải lại thế này' : 'Vào giải thế cờ'}
-                </button>
-              </section>
-            );
-          })}
-        </div>
-      )}
-
-      {settingsOpen && (
-        <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
+      {/* Setup / Mode Switch Modal */}
+      {setupOpen && (
+        <div className="modal-backdrop" onClick={() => setSetupOpen(false)}>
           <div className="modal-card controls" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ margin: 0 }}>Cài đặt Giao diện & Máy chủ</h2>
-
-            <label>
-              Chủ đề bàn cờ
-              <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)}>
-                <option value="classic">Cổ điển Sơn mài (Mặc định Muse v7)</option>
-                <option value="zen">Thiền Tối giản (Phong cách Ziga)</option>
-                <option value="lacquer">Hắc Kim Hoàng gia (Phong cách Kỳ Vương)</option>
-              </select>
-            </label>
-
-            <label>
-              Chế độ sáng / tối
-              <select value={colorMode} onChange={(e) => setColorMode(e.target.value as ColorMode)}>
-                <option value="auto">Theo hệ thống</option>
-                <option value="light">Nền sáng</option>
-                <option value="dark">Nền tối</option>
-              </select>
-            </label>
-
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={showViSub}
-                onChange={(e) => setShowViSub(e.target.checked)}
-              />
-              Hiện chú thích tên quân tiếng Việt nhỏ dưới chữ Hán
-            </label>
-
-            <label>
-              URL Máy chủ Cloudflare Workers (Online)
-              <input
-                className="input-box"
-                value={serverDraft}
-                onChange={(e) => setServerDraft(e.target.value)}
-                placeholder="https://co-up-viet.<your-subdomain>.workers.dev"
-              />
-            </label>
-
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn primary"
-                onClick={async () => {
-                  const next = setSavedServerUrl(serverDraft);
-                  setServerUrl(next);
-                  await syncProfileWithBackend(next, profile);
-                  setSettingsOpen(false);
-                }}
-              >
-                Lưu & Kiểm tra kết nối
-              </button>
-              <button type="button" className="btn" onClick={() => setSettingsOpen(false)}>
+            <div className="section-head">
+              <h3>Thiết lập bàn đấu</h3>
+              <button type="button" className="btn slim" onClick={() => setSetupOpen(false)}>
                 Đóng
               </button>
             </div>
+
+            <div className="seg-bar">
+              <button
+                type="button"
+                className={`seg-btn${playMode === 'bot' ? ' active' : ''}`}
+                onClick={() => setPlayMode('bot')}
+              >
+                🤖 Đấu Bot
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${playMode === 'hotseat' ? ' active' : ''}`}
+                onClick={() => setPlayMode('hotseat')}
+              >
+                🤝 2 Người
+              </button>
+            </div>
+
+            {playMode === 'bot' && (
+              <>
+                <label className="hint-note">
+                  Độ khó AI:
+                  <select
+                    className="input-box"
+                    style={{ marginTop: 4 }}
+                    value={botLevel}
+                    onChange={(e) => setBotLevel(e.target.value as BotLevel)}
+                  >
+                    <option value="easy">Dễ (Tập sự)</option>
+                    <option value="medium">Vừa (Chuẩn)</option>
+                    <option value="hard">Khó (Cao thủ)</option>
+                    <option value="master">Đại sư</option>
+                  </select>
+                </label>
+
+                <label className="hint-note">
+                  Cầm quân:
+                  <select
+                    className="input-box"
+                    style={{ marginTop: 4 }}
+                    value={humanSide}
+                    onChange={(e) => setHumanSide(e.target.value as Side)}
+                  >
+                    <option value="red">Đỏ (Đi trước)</option>
+                    <option value="black">Đen (Đi sau)</option>
+                  </select>
+                </label>
+              </>
+            )}
+
+            <label className="hint-note">
+              Chế độ lật quân:
+              <select
+                className="input-box"
+                style={{ marginTop: 4 }}
+                value={revealMode}
+                onChange={(e) => setRevealMode(e.target.value as RevealMode)}
+              >
+                <option value="flip">Lật ngay khi rời vị trí úp</option>
+                <option value="capturer">Chỉ người ăn biết quân úp đã bắt</option>
+                <option value="hide">Ẩn kín quân úp bị ăn</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                startNewLocalGame(playMode === 'hotseat' ? 'hotseat' : 'bot', revealMode, humanSide);
+                setSetupOpen(false);
+              }}
+            >
+              Áp dụng & Bắt đầu ván mới
+            </button>
           </div>
         </div>
       )}
+
+      {/* Mobile Inspector Modal (Biên bản / Quân / Luật) */}
+      {mobileSheetOpen && (
+        <div className="modal-backdrop" onClick={() => setMobileSheetOpen(false)}>
+          <div className="modal-card stack-gap" onClick={(e) => e.stopPropagation()}>
+            <div className="section-head">
+              <h3>Chi tiết ván cờ</h3>
+              <button
+                type="button"
+                className="btn slim"
+                onClick={() => setMobileSheetOpen(false)}
+              >
+                Đóng
+              </button>
+            </div>
+            <SidePanel
+              side={topSide}
+              whoLabel={topInfo.name}
+              game={displayedGame}
+              viewer={activeViewer}
+            />
+            <SidePanel
+              side={bottomSide}
+              whoLabel={bottomInfo.name}
+              game={displayedGame}
+              viewer={activeViewer}
+            />
+            <section className="card">
+              <h3>Biên bản ({liveGame.log.length} nước)</h3>
+              <div className="log-list" style={{ marginTop: 8 }}>
+                {liveGame.log.map((m) => (
+                  <div
+                    key={m.ply}
+                    className={`log-row${viewPly === m.ply ? ' active' : ''}`}
+                    onClick={() => {
+                      setViewPly(m.ply);
+                      setMobileSheetOpen(false);
+                    }}
+                  >
+                    <span>#{m.ply}</span>
+                    <strong>{m.text}</strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
     </div>
   );
 };

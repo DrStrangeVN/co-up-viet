@@ -481,3 +481,26 @@ export function pickBestBotMove(
 export function getBestHintMove(state: GameState): BotPickResult | null {
   return pickBestBotMove(state, 'hard');
 }
+
+/**
+ * Fair public-information board advantage for the Eval Bar.
+ * Strictly strips hidden face-down identities so it never leaks concealed pieces.
+ */
+export function evaluatePublicAdvantage(state: GameState): { scoreCp: number; redWinPct: number } {
+  if (state.over) {
+    if (state.winner === 'red') return { scoreCp: 10_000, redWinPct: 100 };
+    if (state.winner === 'black') return { scoreCp: -10_000, redWinPct: 0 };
+    return { scoreCp: 0, redWinPct: 50 };
+  }
+
+  const publicPieces = clonePieces(state.pieces).map((p) => (p.faceDown ? { ...p, type: null } : p));
+  const beliefRed = computeBeliefFaceDownValue(publicPieces, 'red', state, 'red');
+  const beliefBlack = computeBeliefFaceDownValue(publicPieces, 'black', state, 'red');
+  const scoreCp = evaluateForSide(publicPieces, 'red', beliefRed, beliefBlack);
+
+  // Smooth logistic curve mapping centipawns (~600 = 1 Rook) to 5%..95%
+  const clamped = Math.max(-2400, Math.min(2400, scoreCp));
+  const prob = 1 / (1 + Math.exp(-clamped / 420));
+  const redWinPct = Math.round(prob * 100);
+  return { scoreCp, redWinPct };
+}

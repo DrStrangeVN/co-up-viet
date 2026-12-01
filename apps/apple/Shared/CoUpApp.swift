@@ -10,7 +10,7 @@ struct CoUpVietApp: App {
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 720)
                 #endif
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea()
         }
         #if os(macOS)
         .defaultSize(width: 1180, height: 840)
