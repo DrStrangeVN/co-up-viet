@@ -1,6 +1,6 @@
 # Nâng cấp Studio v2.0 — UI/UX Hiện Đại, Bàn Cờ 3D, Thi Đấu & Kho Quà Tặng
 
-## 1. Nghiên cứu Best Practices UI/UX Thị trường (Chess.com, Thiên Thiên Tượng Kỳ, Ziga, Kỳ Vương, Lichess)
+## 1. Nghiên cứu Best Practices UI/UX Thị trường (Chess.com, Thiên Thiên Tượng Kỳ, Ziga, các ứng dụng cờ mobile, Lichess)
 
 - **Zero-Scroll "Above the Fold" trên Mobile**: Trong một ván cờ, người chơi dành 90% thời gian nhìn bàn cờ. Bản v1 phải cuộn trang qua 3 card điều khiển mới thấy nửa dưới bàn cờ. Bản v2 đưa **toàn bộ không gian ván đấu vào đúng 1 màn hình `100dvh`**:
   - Topbar gọn 46px (Logo + nút chọn nhanh Chế độ/Độ khó + Ví Xu/Ngọc + chuyển 2D/3D + Âm thanh)

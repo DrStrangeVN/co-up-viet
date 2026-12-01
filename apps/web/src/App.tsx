@@ -38,7 +38,6 @@ import {
   type LeaderboardEntry,
   type MoveCandidate,
   type PlayerProfile,
-  type PublicRoomSummary,
   type PuzzleDef,
   type RevealMode,
   type RoomSnapshotPayload,
@@ -66,6 +65,10 @@ import {
 } from './components/Icons.js';
 import { ProfileView } from './components/ProfileView.js';
 import { AvatarWithFrame, RankBadge } from './components/RankBadge.js';
+import { RoomInviteButton, RoomInviteCard } from './components/RoomInvite.js';
+import { useLobbyRooms } from './hooks/useLobbyRooms.js';
+import { getOrCreateSeatToken, saveSeatToken } from './net/seatSession.js';
+import { inviteServerUrl, readRoomInvite } from './net/roomInvite.js';
 import { ReplayBar } from './components/ReplayBar.js';
 import { SidePanel } from './components/SidePanel.js';
 import { TournamentView, type LocalMatchRecord } from './components/TournamentView.js';
@@ -287,7 +290,8 @@ function formatClock(ms: number): string {
 export const App: React.FC = () => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const savedLocal = useMemo(() => loadSavedLocalGame(), []);
-  const [navTab, setNavTab] = useState<NavTab>('play');
+  const [inviteCode] = useState(() => readRoomInvite(window.location.href));
+  const [navTab, setNavTab] = useState<NavTab>(inviteCode ? 'lobby' : 'play');
   const [playMode, setPlayMode] = useState<PlayMode>(savedLocal?.playMode ?? 'bot');
   const [gameMode, setGameMode] = useState<GameMode>(savedLocal?.gameMode ?? initialPrefs.gameMode ?? 'co_up');
   const [botLevel, setBotLevel] = useState<BotLevel>(savedLocal?.botLevel ?? initialPrefs.botLevel);
@@ -352,7 +356,7 @@ export const App: React.FC = () => {
   const [profile, setProfile] = useState<PlayerProfile>(() => loadOrCreateProfile());
   const [wallet, setWallet] = useState<WalletState>(() => loadWallet(profile.id));
   const [lastChestReward, setLastChestReward] = useState<ChestReward | null>(null);
-  const [serverUrl, setServerUrl] = useState<string>(() => getDefaultServerUrl());
+  const [serverUrl, setServerUrl] = useState<string>(() => inviteServerUrl(window.location.href, getDefaultServerUrl()));
   const [serverStatus, setServerStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
   const [serverLatencyMs, setServerLatencyMs] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -361,9 +365,9 @@ export const App: React.FC = () => {
   // Online Lobby & Room
   const [timeControl, setTimeControl] = useState<TimeControlId>(initialPrefs.timeControl);
   const [roomPublic, setRoomPublic] = useState(true);
-  const [joinCode, setJoinCode] = useState('');
+  const [joinCode, setJoinCode] = useState(inviteCode ?? '');
   const [joinError, setJoinError] = useState<string | null>(null);
-  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const { rooms: publicRooms, refresh: refreshLobbyRooms } = useLobbyRooms(serverUrl, navTab === 'lobby');
   const [matchmakeState, setMatchmakeState] = useState<'idle' | 'searching' | 'bot_prompt'>('idle');
   const [matchmakeInfo, setMatchmakeInfo] = useState<{
     waitedMs: number;
@@ -375,6 +379,29 @@ export const App: React.FC = () => {
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshotPayload | null>(null);
   const onlineSnapshotsRef = useRef<Record<number, GameState>>({});
   const roomWsRef = useRef<WebSocket | null>(null);
+  const onlineRoomRef = useRef<RoomSnapshotPayload | null>(null);
+  const roomRetryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [onlineConnection, setOnlineConnection] = useState<'connected' | 'reconnecting'>('connected');
+  const connectionEpochRef = useRef(0);
+  const joinRequestRef = useRef(0);
+  const sessionRef = useRef({ playerId: profile.id, serverUrl });
+  const disconnectRoom = useCallback(() => {
+    connectionEpochRef.current++;
+    joinRequestRef.current++;
+    clearTimeout(roomRetryRef.current);
+    const socket = roomWsRef.current;
+    roomWsRef.current = null;
+    socket?.close();
+    onlineRoomRef.current = null;
+    onlineSnapshotsRef.current = {};
+    setOnlineRoom(null);
+    setPlayMode((mode) => mode === 'online' ? 'bot' : mode);
+  }, []);
+  useEffect(() => {
+    if (sessionRef.current.playerId !== profile.id || sessionRef.current.serverUrl !== serverUrl) disconnectRoom();
+    sessionRef.current = { playerId: profile.id, serverUrl };
+  }, [profile.id, serverUrl, disconnectRoom]);
+  useEffect(() => () => disconnectRoom(), [disconnectRoom]);
   const [chatInput, setChatInput] = useState('');
   const [clockNow, setClockNow] = useState(() => Date.now());
   const rewardedGameKeysRef = useRef<Set<string>>(new Set());
@@ -486,8 +513,10 @@ export const App: React.FC = () => {
   const syncWithBackend = useCallback(
     async (baseUrl: string, prof: PlayerProfile) => {
       const t0 = performance.now();
+      const isCurrent = () => sessionRef.current.playerId === prof.id && sessionRef.current.serverUrl === baseUrl;
       try {
         await apiClient.health(baseUrl);
+        if (!isCurrent()) return;
         setServerLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
         setServerStatus('online');
         const [profRes, walRes, tourRes] = await Promise.all([
@@ -499,11 +528,13 @@ export const App: React.FC = () => {
           apiClient.getWallet(baseUrl, prof.id),
           apiClient.listTournaments(baseUrl, prof.id),
         ]);
+        if (!isCurrent()) return;
         setProfile(profRes.profile);
         localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
         saveWalletLocal(walRes.wallet);
         setTournaments(tourRes.tournaments);
       } catch (err) {
+        if (!isCurrent()) return;
         setServerStatus('offline');
         setServerLatencyMs(null);
         throw err;
@@ -538,50 +569,9 @@ export const App: React.FC = () => {
     [serverUrl, profile.id, leaderboardMode, showToast],
   );
 
-  const refreshLobbyRooms = useCallback(async () => {
-    try {
-      const res = await apiClient.listRooms(serverUrl);
-      setPublicRooms(res.rooms);
-    } catch {
-      // offline
-    }
-  }, [serverUrl]);
-
   useEffect(() => {
     if (navTab === 'compete') void refreshCompeteData();
-    if (navTab === 'lobby') void refreshLobbyRooms();
-  }, [navTab, leaderboardMode, refreshCompeteData, refreshLobbyRooms]);
-
-  // Realtime Lobby WebSocket updates while browsing Sảnh
-  useEffect(() => {
-    if (navTab !== 'lobby' || serverStatus === 'offline') return;
-    let closed = false;
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(toWsUrl(serverUrl, '/ws/lobby'));
-      ws.onmessage = (ev) => {
-        if (closed) return;
-        try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; rooms?: PublicRoomSummary[] };
-          if (msg.type === 'lobby_rooms' && Array.isArray(msg.rooms)) {
-            setPublicRooms(msg.rooms);
-          }
-        } catch {
-          // ignore malformed frames
-        }
-      };
-    } catch {
-      // fallback HTTP refresh already active
-    }
-    return () => {
-      closed = true;
-      try {
-        ws?.close();
-      } catch {
-        // ignore
-      }
-    };
-  }, [navTab, serverUrl, serverStatus]);
+  }, [navTab, leaderboardMode, refreshCompeteData]);
 
   // Persist unfinished local Bot/Hotseat game across reload
   useEffect(() => {
@@ -825,10 +815,15 @@ export const App: React.FC = () => {
         return;
       }
       setJoinError(null);
+      const requestId = ++joinRequestRef.current;
+      const previousEpoch = connectionEpochRef.current;
+      const isCurrentRequest = () => requestId === joinRequestRef.current && previousEpoch === connectionEpochRef.current;
 
       try {
         await apiClient.getRoom(serverUrl, cleanCode);
+        if (!isCurrentRequest()) return;
       } catch (err) {
+        if (!isCurrentRequest()) return;
         const msg =
           err instanceof Error ? err.message : `Không tìm thấy phòng #${cleanCode}.`;
         setJoinError(msg);
@@ -836,7 +831,10 @@ export const App: React.FC = () => {
         return;
       }
 
+      const epoch = ++connectionEpochRef.current;
+      clearTimeout(roomRetryRef.current);
       roomWsRef.current?.close();
+      onlineRoomRef.current = null;
       onlineSnapshotsRef.current = {};
       setSelectedId(null);
       setLegalMoves([]);
@@ -845,74 +843,104 @@ export const App: React.FC = () => {
       setPendingDrawMove(null);
       setViewPly(null);
 
-      const ws = new WebSocket(toWsUrl(serverUrl, `/ws/room/${cleanCode}`));
-      roomWsRef.current = ws;
+      let retryAttempt = 0;
+      const openSocket = () => {
+        if (epoch !== connectionEpochRef.current) return;
+        setOnlineConnection('reconnecting');
+        const ws = new WebSocket(toWsUrl(serverUrl, `/ws/room/${cleanCode}`));
+        roomWsRef.current = ws;
 
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'join',
-            playerId: profile.id,
-            name: profile.name,
-            elo: profile.elo,
-            avatarColor: profile.avatarColor,
-            preferSide: preferSide === 'spectator' ? 'spectator' : undefined,
-          }),
-        );
-      };
+        ws.onopen = () => {
+          if (roomWsRef.current !== ws || epoch !== connectionEpochRef.current) { ws.close(); return; }
+          ws.send(
+            JSON.stringify({
+              type: 'join',
+              playerId: profile.id,
+              seatToken: getOrCreateSeatToken(serverUrl, cleanCode, profile.id),
+              name: profile.name,
+              elo: profile.elo,
+              avatarColor: profile.avatarColor,
+              preferSide: preferSide === 'spectator' ? 'spectator' : undefined,
+            }),
+          );
+        };
 
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as ServerMessage;
-          if (msg.type === 'room_state') {
-            onlineSnapshotsRef.current[msg.payload.game.log.length] = msg.payload.game;
-            setOnlineRoom((prev) => {
-              const prevLen = prev?.game.log.length ?? 0;
+        ws.onmessage = (ev) => {
+          if (roomWsRef.current !== ws || epoch !== connectionEpochRef.current) return;
+          try {
+            const msg = JSON.parse(String(ev.data)) as ServerMessage;
+            if (msg.type === 'room_state') {
+              if (msg.payload.seatToken) saveSeatToken(serverUrl, cleanCode, profile.id, msg.payload.seatToken);
+              retryAttempt = 0;
+              setOnlineConnection('connected');
+              const previous = onlineRoomRef.current;
+              const prevLen = previous?.game.log.length ?? 0;
               const nextLen = msg.payload.game.log.length;
-              if (nextLen > prevLen) {
+              if (msg.payload.matchId !== previous?.matchId || nextLen < prevLen) {
+                onlineSnapshotsRef.current = {};
+                setViewPly(null);
+              }
+              onlineSnapshotsRef.current[nextLen] = msg.payload.game;
+              onlineRoomRef.current = msg.payload;
+              if (nextLen > prevLen || (msg.payload.game.over && !previous?.game.over)) {
                 setViewPly(null);
                 const lastRec = msg.payload.game.log[nextLen - 1];
                 if (msg.payload.game.over) {
                   if (msg.payload.game.winner === null) sfx.draw();
+                  else if (msg.payload.yourSeat === 'spectator') sfx.move();
                   else if (msg.payload.game.winner === msg.payload.yourSeat) sfx.win();
                   else sfx.loss();
                   triggerHaptic('success');
                   void syncWithBackend(serverUrl, profile).catch(() => {});
-                } else if (lastRec.isCheck) {
+                } else if (lastRec?.isCheck) {
                   sfx.check();
                   triggerHaptic('warning');
-                } else if (lastRec.capturedPieceId !== null) {
+                } else if (lastRec && lastRec.capturedPieceId !== null) {
                   sfx.capture();
                   triggerHaptic('medium');
-                } else if (lastRec.moverWasFaceDown) {
+                } else if (lastRec?.moverWasFaceDown) {
                   sfx.flip();
                   triggerHaptic('light');
                 } else {
                   sfx.move();
                 }
               }
-              return msg.payload;
-            });
-            setFlipped(msg.payload.yourSeat === 'black');
-            setPlayMode('online');
-            setNavTab('play');
-          } else if (msg.type === 'chat_message') {
-            setOnlineRoom((prev) =>
-              prev ? { ...prev, chat: [...prev.chat.slice(-40), msg.payload] } : prev,
-            );
-          } else if (msg.type === 'error') {
-            showToast(msg.message);
+              if (!previous?.eloSummary && msg.payload.eloSummary && previous?.game.over) {
+                void syncWithBackend(serverUrl, profile).catch(() => {});
+              }
+              setOnlineRoom(msg.payload);
+              setFlipped(msg.payload.yourSeat === 'black');
+              setPlayMode('online');
+              setNavTab('play');
+            } else if (msg.type === 'chat_message') {
+              setOnlineRoom((prev) =>
+                prev ? { ...prev, chat: [...prev.chat.slice(-40), msg.payload] } : prev,
+              );
+            } else if (msg.type === 'error') {
+              showToast(msg.message);
+              if (msg.code === 'SEAT_TOKEN_REQUIRED' || msg.code === 'RANKED_LOCKED') {
+                disconnectRoom();
+                setJoinError(msg.message);
+                setNavTab('lobby');
+              }
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
-      };
+        };
 
-      ws.onerror = () => {
-        showToast('Lỗi kết nối WebSocket tới phòng đấu.');
+        ws.onerror = () => { ws.close(); };
+        ws.onclose = () => {
+          if (roomWsRef.current !== ws || epoch !== connectionEpochRef.current) return;
+          setOnlineConnection('reconnecting');
+          roomRetryRef.current = setTimeout(() => {
+            if (roomWsRef.current === ws) openSocket();
+          }, Math.min(5000, 500 * 2 ** Math.min(retryAttempt++, 4)));
+        };
       };
+      openSocket();
     },
-    [serverUrl, profile, showToast, syncWithBackend],
+    [serverUrl, profile, showToast, syncWithBackend, disconnectRoom],
   );
 
   const leaveOnlineRoom = () => {
@@ -934,18 +962,16 @@ export const App: React.FC = () => {
       } catch {
         // ignore
       }
+      const leavingSocket = roomWsRef.current;
       window.setTimeout(() => {
-        roomWsRef.current?.close();
-        roomWsRef.current = null;
-        setOnlineRoom(null);
+        if (roomWsRef.current !== leavingSocket) return;
+        disconnectRoom();
         void syncWithBackend(serverUrl, profile).catch(() => {});
         startNewLocalGame('bot');
       }, 180);
       return;
     }
-    roomWsRef.current?.close();
-    roomWsRef.current = null;
-    setOnlineRoom(null);
+    disconnectRoom();
     startNewLocalGame('bot');
   };
 
@@ -957,7 +983,11 @@ export const App: React.FC = () => {
       setViewPly(null);
 
       if (playMode === 'online') {
-        roomWsRef.current?.send(JSON.stringify({ type: 'move', fromR, fromC, toR, toC }));
+        if (roomWsRef.current?.readyState !== WebSocket.OPEN) {
+          showToast('Đang kết nối lại phòng đấu…');
+          return;
+        }
+        roomWsRef.current.send(JSON.stringify({ type: 'move', fromR, fromC, toR, toC }));
         setSelectedId(null);
         setLegalMoves([]);
         return;
@@ -1344,7 +1374,7 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => () => stopMatchmakePolling(), [stopMatchmakePolling]);
+  useEffect(() => () => stopMatchmakePolling(), [stopMatchmakePolling, profile.id, serverUrl]);
 
   const handleCancelMatchmake = useCallback(async () => {
     stopMatchmakePolling();
@@ -1366,7 +1396,9 @@ export const App: React.FC = () => {
       const modeElo = profile.ratings?.[gameMode]?.elo ?? profile.elo;
       const effectiveReveal: RevealMode = gameMode === 'co_tuong' ? 'flip' : revealMode;
 
+      const isCurrent = () => sessionRef.current.playerId === profile.id && sessionRef.current.serverUrl === serverUrl;
       const pollOnce = async (suppressPrompt: boolean) => {
+        if (!isCurrent()) return;
         try {
           const res = await apiClient.matchmake(serverUrl, {
             playerId: profile.id,
@@ -1377,6 +1409,7 @@ export const App: React.FC = () => {
             timeControl,
             revealMode: effectiveReveal,
           });
+          if (!isCurrent()) return;
           if (res.status === 'matched') {
             stopMatchmakePolling();
             setMatchmakeState('idle');
@@ -1652,6 +1685,8 @@ export const App: React.FC = () => {
         name: profile.name,
         avatarColor: profile.avatarColor,
       });
+      disconnectRoom();
+      sessionRef.current = { playerId: res.profile.id, serverUrl };
       setProfile(res.profile);
       localStorage.setItem(PROFILE_KEY, JSON.stringify(res.profile));
       saveWalletLocal(res.wallet);
@@ -1683,6 +1718,8 @@ export const App: React.FC = () => {
   const handleLogoutAccount = () => {
     const guest = createGuestProfile();
     const guestWallet = defaultWallet(guest.id);
+    disconnectRoom();
+    sessionRef.current = { playerId: guest.id, serverUrl };
     setProfile(guest);
     localStorage.setItem(PROFILE_KEY, JSON.stringify(guest));
     saveWalletLocal(guestWallet);
@@ -1829,7 +1866,12 @@ export const App: React.FC = () => {
 
   const rulesSection = (
     <section className="glass-bento card-pad stack-gap" style={{ gap: 8 }}>
-      <h3 style={{ margin: 0 }}>Luật Cờ Úp Chuẩn Việt Nam</h3>
+      <h3 style={{ margin: 0 }}>{activeGameMode === 'co_tuong' ? 'Luật Cờ Tướng' : 'Luật Cờ Úp Chuẩn Việt Nam'}</h3>
+      {activeGameMode === 'co_tuong' ? <>
+        <p className="hint-note"><strong>1. Bàn cờ mở:</strong> Cả 32 quân ngửa từ đầu; không xáo mặt quân và không có luật lật quân.</p>
+        <p className="hint-note"><strong>2. Cung & sông:</strong> Tướng, Sĩ ở trong cung; Tượng không qua sông. Mã bị cản chân, Tượng bị cản mắt; Pháo cần đúng một quân làm ngòi khi ăn.</p>
+        <p className="hint-note"><strong>3. Kết thúc:</strong> Chiếu bí hoặc hết nước hợp lệ đều thua. Hòa khi chỉ còn quân phòng thủ, đủ {NO_CAP_LIMIT} lượt không ăn quân hoặc lặp thế hợp lệ ba lần. Chiếu dai/đuổi dai bị xử thua.</p>
+      </> : <>
       <p className="hint-note">
         <strong>1. Khởi tạo & Đi quân úp:</strong> 2 Tướng đặt ngửa; 30 quân còn lại úp và xáo ngẫu nhiên. Nước đầu của quân úp đi theo vị trí đứng, tới ô đích tự lật ngửa.
       </p>
@@ -1843,8 +1885,9 @@ export const App: React.FC = () => {
         <strong>4. Chế độ ăn quân úp:</strong> Chuẩn gồm 2 chế độ <em>Lật quân ăn</em> (mặc định) và <em>Không lật quân ăn</em> (giấu đến hết ván), kèm chế độ Giải đấu <em>Chỉ người ăn thấy</em>.
       </p>
       <p className="hint-note">
-        <strong>5. Hòa, Chiếu dai & Đuổi dai:</strong> Hòa nếu hết quân tấn công, hoặc đủ {NO_CAP_LIMIT} lượt (60 nước mỗi bên) không ăn quân, hoặc lặp thế cờ 3 lần. Bên nào chiếu dai hoặc đuổi dai quân không có bảo vệ qua vòng lặp 3 lần sẽ bị xử thua.
+        <strong>5. Hòa, Chiếu dai & Đuổi dai:</strong> Sĩ/Tượng đã lật vẫn có thể tấn công. Hòa khi chỉ còn hai Tướng, đủ {NO_CAP_LIMIT} lượt (60 nước mỗi bên) không ăn quân, hoặc lặp thế cờ 3 lần. Bên nào chiếu dai hoặc đuổi dai quân không có bảo vệ qua vòng lặp 3 lần sẽ bị xử thua.
       </p>
+      </>}
     </section>
   );
 
@@ -1936,7 +1979,7 @@ export const App: React.FC = () => {
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.4.0 · Liquid Glass
+            v2.5.0 · Liquid Glass
           </span>
         </div>
       </aside>
@@ -2234,6 +2277,7 @@ export const App: React.FC = () => {
                 totalPlies={liveGame.log.length}
                 viewPly={viewPly}
                 onChangePly={setViewPly}
+                availablePlies={playMode === 'online' ? Object.keys(onlineSnapshotsRef.current).map(Number) : undefined}
               />
 
               {/* Action Toolbar */}
@@ -2300,10 +2344,12 @@ export const App: React.FC = () => {
                     </>
                   ) : (
                     <>
+                      {onlineRoom && <RoomInviteButton serverUrl={serverUrl} code={onlineRoom.code} />}
+                      {onlineConnection === 'reconnecting' && <span role="status" className="hint-note">Đang kết nối lại…</span>}
                       <button
                         type="button"
                         className="glass-btn"
-                        disabled={!onlineRoom || onlineRoom.status !== 'playing'}
+                        disabled={!onlineRoom || onlineRoom.status !== 'playing' || onlineConnection !== 'connected'}
                         onClick={() =>
                           roomWsRef.current?.send(JSON.stringify({ type: 'offer_draw' }))
                         }
@@ -2313,7 +2359,7 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="glass-btn"
-                        disabled={!onlineRoom || onlineRoom.status !== 'playing'}
+                        disabled={!onlineRoom || onlineRoom.status !== 'playing' || onlineConnection !== 'connected'}
                         onClick={() =>
                           roomWsRef.current?.send(JSON.stringify({ type: 'resign' }))
                         }
@@ -2500,6 +2546,7 @@ export const App: React.FC = () => {
         {navTab === 'lobby' && (
           <div className="page-section stack-gap">
             <div className="bento-main">
+              {inviteCode && <RoomInviteCard serverUrl={serverUrl} code={inviteCode} onJoin={(code, side) => void connectToRoom(code, side)} />}
               <section className="glass-bento card-pad controls">
                 <h2>Ghép Trận & Tạo Phòng Online</h2>
                 <p className="hint-note">
@@ -2786,6 +2833,8 @@ export const App: React.FC = () => {
             onLogoutAccount={handleLogoutAccount}
             onSaveServerUrl={async (url) => {
               const nextUrl = setSavedServerUrl(url);
+              disconnectRoom();
+              sessionRef.current = { playerId: profile.id, serverUrl: nextUrl };
               setServerUrl(nextUrl);
               await syncWithBackend(nextUrl, profile);
               showToast(`Đã kết nối tới ${nextUrl}`);

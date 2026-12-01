@@ -141,7 +141,7 @@ export const apiClient = {
     return req<{ rooms: PublicRoomSummary[] }>(baseUrl, '/api/rooms');
   },
   getRoom(baseUrl: string, code: string) {
-    return req<{ room: PublicRoomSummary }>(baseUrl, `/api/rooms/${encodeURIComponent(code)}`);
+    return req<{ room: { code: string; status: 'waiting' | 'playing' | 'finished'; gameMode: GameMode; matchType: MatchType; timeControl: TimeControlId; revealMode: RevealMode; playersCount: number } }>(baseUrl, `/api/rooms/${encodeURIComponent(code)}`);
   },
   createRoom(
     baseUrl: string,

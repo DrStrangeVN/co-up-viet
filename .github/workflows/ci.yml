@@ -17,7 +17,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile || pnpm install
-      - run: pnpm --filter @co-up/game-core test
+      - run: pnpm test
       - run: pnpm build:web
       - run: pnpm typecheck
       - run: pnpm --filter @co-up/backend dry-run

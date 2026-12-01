@@ -4,13 +4,16 @@
   "version": "1.0.0",
   "packageManager": "pnpm@10.11.0",
   "scripts": {
-    "test": "pnpm --filter @co-up/game-core test",
+    "test": "pnpm --filter @co-up/game-core test && pnpm test:backend && pnpm test:web",
     "typecheck": "pnpm --filter @co-up/game-core typecheck && pnpm --filter @co-up/backend typecheck && pnpm --filter @co-up/web typecheck",
     "build:web": "pnpm --filter @co-up/web build && node scripts/sync-web-assets.mjs",
     "dev:backend": "pnpm --filter @co-up/backend dev",
     "dev:web": "pnpm --filter @co-up/web dev",
     "deploy:backend": "pnpm build:web && pnpm --filter @co-up/backend deploy",
-    "sync:assets": "node scripts/sync-web-assets.mjs"
+    "sync:assets": "node scripts/sync-web-assets.mjs",
+    "test:backend": "pnpm --filter @co-up/game-core exec vitest run --root ../../apps/backend --config vitest.config.ts",
+    "test:web": "pnpm --filter @co-up/game-core exec vitest run --root ../../apps/web",
+    "test:e2e": "node apps/backend/tests/e2e-online.mjs && node apps/backend/tests/e2e-lifecycle.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.3"

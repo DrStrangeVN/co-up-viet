@@ -33,7 +33,7 @@ jobs:
           cache: pnpm
       - run: pnpm install
         if: steps.check.outputs.has_token == 'true'
-      - run: pnpm --filter @co-up/game-core test
+      - run: pnpm test
         if: steps.check.outputs.has_token == 'true'
       - run: pnpm build:web
         if: steps.check.outputs.has_token == 'true'

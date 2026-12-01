@@ -27,7 +27,7 @@ Báo cáo gốc (`/tmp/muse_app/index.html`, 1.478 dòng) là một bản mẫu 
 | Nền tảng | Nền tảng hỗ trợ | Điểm nổi bật | Điểm yếu / Khoảng trống |
 |---|---|---|---|
 | **Ziga (zigavn.com)** | Web, iOS, Android | Giao diện thiền tối giản, đa nền tảng chung tài khoản, ghép bàn Elo chuẩn, không ép nạp tiền | Chưa có bản macOS desktop native tối ưu bàn phím, ít chế độ Cờ Thế Cờ Úp |
-| **Kỳ Vương (kyvuong.mobi)** | iOS, Android, Web | Đồ họa Á Đông sang trọng, phân cấp Cờ nhanh / Cờ chậm / Cờ chớp, huy chương & xem lại trận hay | Giao diện nhiều popup sự kiện, thiếu công cụ phân tích Jieqi FEN |
+| **Ứng dụng cờ mobile truyền thống** | iOS, Android, Web | Đồ họa Á Đông sang trọng, phân cấp Cờ nhanh / Cờ chậm / Cờ chớp, huy chương & xem lại trận hay | Giao diện nhiều popup sự kiện, thiếu công cụ phân tích Jieqi FEN |
 | **ZingPlay** | Android, iOS, PC | Cộng đồng cực đông, nhiều giải đấu, kết nối bạn bè nhanh | Nặng tính giải trí/tiền ảo (vàng), chưa tập trung trải nghiệm kỳ thủ thuần túy |
 | **Cờ Thủ** | Android, iOS | Ổn định, nhiều phòng bình dân đến cao thủ | UI cũ, thiếu Dark Mode và phân tích chuyên sâu |
 | **ClubXiangqi (CXQ)** | Web, Mobile | Lâu đời, cộng đồng cao thủ Việt rất mạnh, hỗ trợ Fast Tour & hồ sơ Elo chi tiết | Giao diện cổ điển cũ, trải nghiệm mobile chưa mượt |

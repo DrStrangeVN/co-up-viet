@@ -1,6 +1,12 @@
-# Cờ Úp Việt — v2.1.0 (macOS · iOS · Android · Web · Cloudflare)
+# Cờ Úp Việt — v2.5.0 (macOS · iOS · Android · Web · Cloudflare)
 
-Ứng dụng **Cờ Úp Việt v2.1.0** đa nền tảng đạt chuẩn **Apple Liquid Glass UI** (Light Nordic Frost & Dark Midnight Glass), tích hợp đầy đủ luật Cờ Úp Việt Nam (bao gồm **chiếu dai / đuổi dai quân không bảo vệ** và **luật hòa 120 lượt / 60 nước không ăn**), hệ thống **Giải Đấu Swiss 12:00 · 19:00 · 21:00**, **Kho Quà & Gói Hội Viên Pro**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
+Ứng dụng **Cờ Úp Việt v2.5.0** đa nền tảng đạt chuẩn **Apple Liquid Glass UI** (Light Nordic Frost & Dark Midnight Glass), tích hợp đầy đủ luật Cờ Úp Việt Nam (bao gồm **chiếu dai / đuổi dai quân không bảo vệ** và **luật hòa 120 lượt / 60 nước không ăn**), hệ thống **Giải Đấu Swiss 12:00 · 19:00 · 21:00**, **Kho Quà & Gói Hội Viên Pro**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
+
+## Nâng cấp 2.5.0
+
+Mời đấu bằng link `?room=CODE`, tự nối lại phòng, khóa ghế riêng cho reconnect, ghi kết quả một lần có retry, ghép trận trả phòng cho cả hai người, replay đúng snapshot và sửa hòa nhầm khi Sĩ/Tượng Cờ Úp vẫn có thể chiếu bí.
+
+Xem [audit, kiểm thử và lộ trình tiếp theo](docs/V2_5_AUDIT_AND_UPGRADE.md). Bản native đã phát hành trước đó giữ version riêng; `pnpm build:web` đồng bộ asset web mới vào cả ba đích backend/Apple/Android.
 
 ## Nâng cấp nổi bật (v2.1 – v2.2)
 
@@ -50,7 +56,7 @@ co-up-viet/
 
 ```bash
 pnpm install
-pnpm test           # Kiểm thử @co-up/game-core (25/25)
+pnpm test           # Game-core + backend SQLite + frontend (Node 22.13+ hoặc 24)
 pnpm build:web      # Build Web và đồng bộ tài nguyên sang backend, apple, android
 pnpm typecheck
 ```
@@ -60,6 +66,7 @@ pnpm typecheck
 pnpm --filter @co-up/backend dev
 # Terminal khác:
 COUP_BACKEND_URL=http://127.0.0.1:8787 node apps/backend/tests/e2e-online.mjs
+COUP_BACKEND_URL=http://127.0.0.1:8787 node apps/backend/tests/e2e-lifecycle.mjs
 ```
 
 ### Build macOS & iOS (XcodeGen + Xcode)

@@ -2170,3 +2170,11 @@ html.is-macos .studio-rail {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
   white-space: nowrap;
 }
+
+
+@media (prefers-reduced-motion: reduce) {
+  .piece, .board-plane, .lm::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
