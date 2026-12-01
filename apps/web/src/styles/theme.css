@@ -1898,3 +1898,83 @@ html.is-macos .studio-rail {
     color: var(--primary);
   }
 }
+
+/* Puzzle Explorer & Multi-Tier AI Setup (Apple Liquid Glass) */
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-pill {
+  appearance: none;
+  border: 0.5px solid var(--line);
+  background: var(--field-bg);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.filter-pill:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.filter-pill.active {
+  background: var(--primary-frosted);
+  border-color: var(--primary-rim);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.puzzle-progress-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.puzzle-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.25s ease;
+}
+
+.puzzle-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.setup-level-note {
+  margin: -4px 0 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.setup-puzzle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}

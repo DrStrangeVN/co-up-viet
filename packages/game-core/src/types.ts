@@ -12,7 +12,7 @@ export type RevealMode = 'flip' | 'capturer' | 'hide';
 
 export type TimeControlId = 'blitz5' | 'rapid10' | 'classic15' | 'unlimited';
 
-export type BotLevel = 'easy' | 'medium' | 'hard' | 'master';
+export type BotLevel = 'easy' | 'medium' | 'hard' | 'master' | 'grandmaster' | 'legend';
 
 export interface TimeControlSpec {
   id: TimeControlId;
@@ -196,13 +196,36 @@ export type ServerMessage =
   | { type: 'error'; message: string; code?: string }
   | { type: 'pong'; ts: number; serverNow: number };
 
+export type PuzzleDifficulty = 'Cơ bản' | 'Trung cấp' | 'Cao thủ' | 'Đại sư';
+export type PuzzleCategory =
+  | 'Sát cục 1 nước'
+  | 'Sát cục 2 nước'
+  | 'Đòn Cờ Úp'
+  | 'Khai cuộc lật quân'
+  | 'Tàn cuộc';
+
+export interface PuzzleMove {
+  fromR: number;
+  fromC: number;
+  toR: number;
+  toC: number;
+}
+
 export interface PuzzleDef {
   id: string;
   title: string;
-  difficulty: 'Cơ bản' | 'Trung cấp' | 'Cao thủ';
+  difficulty: PuzzleDifficulty;
+  category: PuzzleCategory;
+  rewardCoins: number;
+  goalType: 'mate' | 'tactic';
   description: string;
   hint: string;
   turn: Side;
   pieces: Piece[];
-  solution: { fromR: number; fromC: number; toR: number; toC: number }[];
+  /**
+   * Solution line:
+   * - length 1: single decisive move (mate-in-1 or tactical capture/flip)
+   * - length 3: [playerMove1, opponentForcedReply, playerMove2] (mate-in-2)
+   */
+  solution: PuzzleMove[];
 }

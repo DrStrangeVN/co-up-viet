@@ -2,8 +2,11 @@
 
 Ứng dụng **Cờ Úp Việt v2.1.0** đa nền tảng đạt chuẩn **Apple Liquid Glass UI** (Light Nordic Frost & Dark Midnight Glass), tích hợp đầy đủ luật Cờ Úp Việt Nam (bao gồm **chiếu dai / đuổi dai quân không bảo vệ** và **luật hòa 120 lượt / 60 nước không ăn**), hệ thống **Giải Đấu Swiss 12:00 · 19:00 · 21:00**, **Kho Quà & Gói Hội Viên Pro**, cùng máy chủ **Cloudflare Workers + SQLite Durable Objects** chống gian lận.
 
-## Nâng cấp nổi bật trong v2.1.0
+## Nâng cấp nổi bật (v2.1 – v2.2)
 
+- **AI 6 cấp độ sâu & Kho 24 bài Cờ Thế Cờ Úp (v2.2)**:
+  - **6 bậc AI công bằng (Fair Information-Set)**: `Tập sự (~1050)` · `Kỳ sĩ (~1350)` · `Cao thủ (~1650)` · `Đại sư (~1900)` · `Đặc cấp Đại sư (~2150)` · `Kỳ Thánh (~2400)` — nâng cấp TT move ordering, Killer/History heuristic, Null-Move Pruning, LMR, gia hạn chiếu, tránh lặp hòa và heuristic đặc thù Cờ Úp (Pháo đầu, Xe lộ mở, Song Sĩ/Tượng phối hợp, áp lực cung Tướng).
+  - **24 bài Cờ Thế kiểm chứng toán học**: Chia theo 4 độ khó (`Cơ bản`, `Trung cấp`, `Cao thủ`, `Đại sư`) và 5 chủ đề (`Sát cục 1 nước`, `Sát cục 2 nước`, `Đòn Cờ Úp`, `Khai cuộc lật quân`, `Tàn cuộc`) kèm bộ lọc trực tiếp, thanh tiến độ, chọn ngẫu nhiên, đỡ đòn bắt buộc ở thế 2 nước và chuyển `"Thế tiếp theo"`.
 - **True Apple Liquid Glass UI (`/apple-liquid-glass-ui`)**:
   - **Light & Dark Glass đích thực**: Không nền gradient sặc sỡ trên chrome/nút; dùng bề mặt kính mờ trung tính (`backdrop-filter: blur(...) saturate(...)`), viền specular top `0.75px`, thanh trượt **Độ trong suốt kính (0% – 100%)** (`Crystal 86%`, `Clear 74%`, `Loon 56%`, `Solid 0%`) đổi trực tiếp `--card-alpha`.
   - **macOS Native Vibrancy**: Cửa sổ macOS ẩn titlebar mặc định, ghép `NSVisualEffectView` (`.behindWindow`, `.active`, `.hudWindow`) bên dưới `WKWebView` trong suốt (`html.is-macos { --blur: none }`).
@@ -47,7 +50,7 @@ co-up-viet/
 
 ```bash
 pnpm install
-pnpm test           # Kiểm thử @co-up/game-core (21/21)
+pnpm test           # Kiểm thử @co-up/game-core (25/25)
 pnpm build:web      # Build Web và đồng bộ tài nguyên sang backend, apple, android
 pnpm typecheck
 ```

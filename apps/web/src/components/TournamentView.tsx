@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CO_UP_PUZZLES,
+  PUZZLE_CATEGORIES,
+  PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
   sideName,
   type LeaderboardEntry,
   type PlayerProfile,
+  type PuzzleCategory,
   type PuzzleDef,
+  type PuzzleDifficulty,
   type Side,
   type TournamentInfo,
 } from '@co-up/game-core';
@@ -47,6 +51,34 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'tournaments' | 'leaderboard' | 'puzzles'>('tournaments');
   const [expandedId, setExpandedId] = useState<string | null>('swiss-1900');
+  const [diffFilter, setDiffFilter] = useState<PuzzleDifficulty | 'all'>('all');
+  const [catFilter, setCatFilter] = useState<PuzzleCategory | 'all'>('all');
+  const [unsolvedOnly, setUnsolvedOnly] = useState(false);
+
+  const filteredPuzzles = useMemo(
+    () =>
+      CO_UP_PUZZLES.filter((p) => {
+        if (diffFilter !== 'all' && p.difficulty !== diffFilter) return false;
+        if (catFilter !== 'all' && p.category !== catFilter) return false;
+        if (unsolvedOnly && solvedPuzzles.includes(p.id)) return false;
+        return true;
+      }),
+    [diffFilter, catFilter, unsolvedOnly, solvedPuzzles],
+  );
+
+  const diffDotColor = (d: PuzzleDifficulty) => {
+    if (d === 'Cơ bản') return 'var(--green)';
+    if (d === 'Trung cấp') return 'var(--primary)';
+    if (d === 'Cao thủ') return 'var(--amber)';
+    return 'var(--rose)';
+  };
+
+  const handleRandomPuzzle = () => {
+    const pool = filteredPuzzles.filter((p) => !solvedPuzzles.includes(p.id));
+    const list = pool.length > 0 ? pool : filteredPuzzles.length > 0 ? filteredPuzzles : CO_UP_PUZZLES;
+    const picked = list[Math.floor(Math.random() * list.length)];
+    if (picked) onStartPuzzle(picked);
+  };
 
   const top3 = leaderboard.slice(0, 3);
   const myIndex = leaderboard.findIndex((e) => e.id === profile.id);
@@ -316,44 +348,128 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
 
       {subTab === 'puzzles' && (
         <div className="stack-gap">
-          <div className="glass-bento strip-row">
-            <div className="strip-item">
-              <span className="dot" style={{ background: 'var(--primary)' }} />
-              <span>
-                Đã giải {solvedPuzzles.length}/{CO_UP_PUZZLES.length} thế cờ chuẩn Cờ Úp (+80 Xu mỗi thế mới)
-              </span>
+          <div className="glass-bento card-pad">
+            <div className="strip-row" style={{ marginBottom: 8 }}>
+              <div className="strip-item">
+                <span className="dot" style={{ background: 'var(--primary)' }} />
+                <span>
+                  Đã giải {solvedPuzzles.length}/{CO_UP_PUZZLES.length} thế cờ chuẩn Cờ Úp (60–160 Xu mỗi thế)
+                </span>
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className={`filter-pill${unsolvedOnly ? ' active' : ''}`}
+                  onClick={() => setUnsolvedOnly((v) => !v)}
+                >
+                  Chỉ thế chưa giải
+                </button>
+                <button type="button" className="glass-cta slim" onClick={handleRandomPuzzle}>
+                  Thử thách ngẫu nhiên
+                </button>
+              </div>
+            </div>
+            <div className="puzzle-progress-bar" aria-label="Tiến độ Cờ Thế">
+              <div
+                className="puzzle-progress-fill"
+                style={{
+                  width: `${Math.round((solvedPuzzles.length / Math.max(1, CO_UP_PUZZLES.length)) * 100)}%`,
+                }}
+              />
+            </div>
+
+            <div className="filter-group" style={{ marginTop: 12 }}>
+              <div className="filter-pills">
+                <button
+                  type="button"
+                  className={`filter-pill${diffFilter === 'all' ? ' active' : ''}`}
+                  onClick={() => setDiffFilter('all')}
+                >
+                  Tất cả ({CO_UP_PUZZLES.length})
+                </button>
+                {PUZZLE_DIFFICULTIES.map((d) => {
+                  const cnt = CO_UP_PUZZLES.filter((p) => p.difficulty === d).length;
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      className={`filter-pill${diffFilter === d ? ' active' : ''}`}
+                      onClick={() => setDiffFilter(d)}
+                    >
+                      {d} ({cnt})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="filter-pills">
+                <button
+                  type="button"
+                  className={`filter-pill${catFilter === 'all' ? ' active' : ''}`}
+                  onClick={() => setCatFilter('all')}
+                >
+                  Mọi chủ đề
+                </button>
+                {PUZZLE_CATEGORIES.map((c) => {
+                  const cnt = CO_UP_PUZZLES.filter((p) => p.category === c).length;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`filter-pill${catFilter === c ? ' active' : ''}`}
+                      onClick={() => setCatFilter(c)}
+                    >
+                      {c} ({cnt})
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          <div className="grid-2">
-            {CO_UP_PUZZLES.map((puz) => {
-              const done = solvedPuzzles.includes(puz.id);
-              return (
-                <section key={puz.id} className="glass-bento card-pad">
-                  <div className="section-head">
-                    <h3>{puz.title}</h3>
-                    <span className="glass-dot-tag">
-                      <span
-                        className="dot"
-                        style={{ background: done ? 'var(--green)' : 'var(--amber)' }}
-                      />
-                      {done ? 'Đã giải (+80 Xu)' : puz.difficulty}
-                    </span>
-                  </div>
-                  <p className="hint-note" style={{ margin: '8px 0 12px' }}>
-                    {puz.description}
-                  </p>
-                  <button
-                    type="button"
-                    className="glass-cta"
-                    onClick={() => onStartPuzzle(puz)}
-                  >
-                    Vào giải thế cờ
-                  </button>
-                </section>
-              );
-            })}
-          </div>
+          {filteredPuzzles.length === 0 ? (
+            <div className="glass-bento empty-state">
+              <p className="hint-note">Không có thế cờ nào khớp bộ lọc hiện tại.</p>
+            </div>
+          ) : (
+            <div className="grid-2">
+              {filteredPuzzles.map((puz) => {
+                const done = solvedPuzzles.includes(puz.id);
+                const movesLabel = puz.solution.length > 1 ? '2 nước' : '1 nước';
+                return (
+                  <section key={puz.id} className="glass-bento card-pad">
+                    <div className="section-head">
+                      <h3>{puz.title}</h3>
+                      <span className="glass-dot-tag">
+                        <span
+                          className="dot"
+                          style={{ background: done ? 'var(--green)' : diffDotColor(puz.difficulty) }}
+                        />
+                        {done ? 'Đã giải' : puz.difficulty}
+                      </span>
+                    </div>
+                    <div className="puzzle-card-tags">
+                      <span className="glass-dot-tag compact">{puz.category}</span>
+                      <span className="glass-dot-tag compact">{movesLabel}</span>
+                      <span className="glass-dot-tag compact">
+                        <span className="dot" style={{ background: 'var(--amber)' }} />+{puz.rewardCoins} Xu
+                      </span>
+                    </div>
+                    <p className="hint-note" style={{ margin: '10px 0 12px' }}>
+                      {puz.description}
+                    </p>
+                    <button
+                      type="button"
+                      className={done ? 'glass-btn' : 'glass-cta'}
+                      onClick={() => onStartPuzzle(puz)}
+                    >
+                      {done ? 'Giải lại' : 'Vào giải thế cờ'}
+                    </button>
+                  </section>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

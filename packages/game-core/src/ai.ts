@@ -20,23 +20,126 @@ export interface BotSearchConfig {
   jitter: number;
   blunderRate: number;
   useQuiescence: boolean;
+  quiescenceDepth: number;
+  useTacticalHeuristics: boolean;
+  useNullMove: boolean;
+  useLmr: boolean;
+  maxExtensions: number;
 }
 
+export const BOT_LEVEL_ORDER: BotLevel[] = [
+  'easy',
+  'medium',
+  'hard',
+  'master',
+  'grandmaster',
+  'legend',
+];
+
 export const BOT_LEVEL_CONFIGS: Record<BotLevel, BotSearchConfig> = {
-  easy: { maxDepth: 1, timeMs: 260, jitter: 35, blunderRate: 0.28, useQuiescence: false },
-  medium: { maxDepth: 2, timeMs: 650, jitter: 8, blunderRate: 0, useQuiescence: false },
-  hard: { maxDepth: 3, timeMs: 1200, jitter: 0, blunderRate: 0, useQuiescence: true },
-  master: { maxDepth: 4, timeMs: 2200, jitter: 0, blunderRate: 0, useQuiescence: true },
+  easy: {
+    maxDepth: 1,
+    timeMs: 240,
+    jitter: 35,
+    blunderRate: 0.25,
+    useQuiescence: false,
+    quiescenceDepth: 0,
+    useTacticalHeuristics: false,
+    useNullMove: false,
+    useLmr: false,
+    maxExtensions: 0,
+  },
+  medium: {
+    maxDepth: 2,
+    timeMs: 550,
+    jitter: 8,
+    blunderRate: 0,
+    useQuiescence: true,
+    quiescenceDepth: 2,
+    useTacticalHeuristics: false,
+    useNullMove: false,
+    useLmr: false,
+    maxExtensions: 0,
+  },
+  hard: {
+    maxDepth: 3,
+    timeMs: 1100,
+    jitter: 0,
+    blunderRate: 0,
+    useQuiescence: true,
+    quiescenceDepth: 3,
+    useTacticalHeuristics: true,
+    useNullMove: false,
+    useLmr: false,
+    maxExtensions: 1,
+  },
+  master: {
+    maxDepth: 4,
+    timeMs: 2000,
+    jitter: 0,
+    blunderRate: 0,
+    useQuiescence: true,
+    quiescenceDepth: 4,
+    useTacticalHeuristics: true,
+    useNullMove: true,
+    useLmr: true,
+    maxExtensions: 1,
+  },
+  grandmaster: {
+    maxDepth: 5,
+    timeMs: 3000,
+    jitter: 0,
+    blunderRate: 0,
+    useQuiescence: true,
+    quiescenceDepth: 5,
+    useTacticalHeuristics: true,
+    useNullMove: true,
+    useLmr: true,
+    maxExtensions: 2,
+  },
+  legend: {
+    maxDepth: 6,
+    timeMs: 4200,
+    jitter: 0,
+    blunderRate: 0,
+    useQuiescence: true,
+    quiescenceDepth: 5,
+    useTacticalHeuristics: true,
+    useNullMove: true,
+    useLmr: true,
+    maxExtensions: 2,
+  },
 };
 
 export const BOT_LEVEL_LABELS: Record<BotLevel, string> = {
-  easy: 'Dễ',
-  medium: 'Trung bình',
-  hard: 'Khó',
+  easy: 'Tập sự',
+  medium: 'Kỳ sĩ',
+  hard: 'Cao thủ',
   master: 'Đại sư',
+  grandmaster: 'Đặc cấp Đại sư',
+  legend: 'Kỳ Thánh',
+};
+
+export const BOT_LEVEL_ELOS: Record<BotLevel, number> = {
+  easy: 1050,
+  medium: 1350,
+  hard: 1650,
+  master: 1900,
+  grandmaster: 2150,
+  legend: 2400,
+};
+
+export const BOT_LEVEL_DESCRIPTIONS: Record<BotLevel, string> = {
+  easy: 'Tìm 1 lớp, đôi lúc sơ hở — hợp người mới làm quen.',
+  medium: 'Tìm 2 lớp + Quiescence — đánh chắc cờ, biết ăn đổi.',
+  hard: 'Tìm 3 lớp + gia hạn chiếu & đánh giá Pháo đầu, lộ Xe.',
+  master: 'Tìm 4 lớp + cắt tỉa Null-Move & LMR — áp lực trung cuộc mạnh.',
+  grandmaster: 'Tìm 5 lớp + ghi nhớ Killer/History — giữ đòn phối hợp sâu.',
+  legend: 'Tìm 6 lớp toàn phần + tránh lặp hòa — sát cục cực gắt.',
 };
 
 const MATE_SCORE = 100_000;
+const REPETITION_PENALTY = -40;
 
 // Piece-square bonuses (from Red's perspective: row 0 = enemy back rank, row 9 = home back rank)
 const PST_PAWN: number[][] = [
@@ -98,10 +201,13 @@ function pstBonus(type: PieceType, side: Side, row: number, col: number): number
   if (type === 'R') return PST_ROOK[r][col];
   if (type === 'C') return PST_CANNON[r][col];
   if (type === 'A' || type === 'E') {
-    // Revealed advisors & elephants gain value when active near center / river
     return (4 - Math.abs(col - 4)) * 3 + (crossedRiver(side, row) ? 14 : 0);
   }
   return 0;
+}
+
+function moveKey(fr: number, fc: number, tr: number, tc: number): number {
+  return fr * 1000 + fc * 100 + tr * 10 + tc;
 }
 
 /**
@@ -128,37 +234,80 @@ function computeBeliefFaceDownValue(
   return totalWeight / totalCount;
 }
 
+function hasMajorPiece(pieces: readonly Piece[], side: Side): boolean {
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.captured || p.side !== side) continue;
+    const t = p.faceDown ? p.posType : (p.type ?? p.posType);
+    if (t === 'R' || t === 'C' || t === 'H') return true;
+  }
+  return false;
+}
+
 export function evaluateForSide(
   pieces: readonly Piece[],
   perspectiveSide: Side,
   beliefValueRed: number,
   beliefValueBlack: number,
+  useTacticalHeuristics = false,
 ): number {
   let score = 0;
-  let redG = false;
-  let blackG = false;
+  let redG: Piece | null = null;
+  let blackG: Piece | null = null;
+
+  let redRevealedA = 0;
+  let redRevealedE = 0;
+  let blackRevealedA = 0;
+  let blackRevealedE = 0;
+  let revealedCount = 0;
+
+  // Lightweight occupancy counts by file for tactical Rook/Cannon checks
+  let pawnOrPieceOnCol: number[] | null = null;
+  let pawnOnColRed: number[] | null = null;
+  let pawnOnColBlack: number[] | null = null;
+  if (useTacticalHeuristics) {
+    pawnOrPieceOnCol = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    pawnOnColRed = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    pawnOnColBlack = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  }
 
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i];
     if (p.captured) continue;
     if (p.type === 'G' && !p.faceDown) {
-      if (p.side === 'red') redG = true;
-      else blackG = true;
+      if (p.side === 'red') redG = p;
+      else blackG = p;
+    }
+
+    if (pawnOrPieceOnCol && pawnOnColRed && pawnOnColBlack) {
+      pawnOrPieceOnCol[p.col]++;
+      const tCur = p.faceDown ? p.posType : (p.type ?? p.posType);
+      if (tCur === 'P') {
+        if (p.side === 'red') pawnOnColRed[p.col]++;
+        else pawnOnColBlack[p.col]++;
+      }
     }
 
     let val: number;
     if (p.faceDown) {
       const belief = p.side === 'red' ? beliefValueRed : beliefValueBlack;
-      // Blend belief value with positional movement potential of posType
       val = belief * 0.72 + BASE_PIECE_VALUES[p.posType] * 0.28;
       if (p.posType === 'R' || p.posType === 'C' || p.posType === 'H') {
-        val += 14; // strong flip potential
+        val += 14;
       }
     } else {
+      revealedCount++;
       const t = p.type ?? p.posType;
       val = BASE_PIECE_VALUES[t] + pstBonus(t, p.side, p.row, p.col);
       if (t === 'P' && crossedRiver(p.side, p.row)) {
         val += 55;
+      }
+      if (t === 'A') {
+        if (p.side === 'red') redRevealedA++;
+        else blackRevealedA++;
+      } else if (t === 'E') {
+        if (p.side === 'red') redRevealedE++;
+        else blackRevealedE++;
       }
     }
 
@@ -167,6 +316,79 @@ export function evaluateForSide(
 
   if (!redG) return perspectiveSide === 'black' ? MATE_SCORE - 500 : -(MATE_SCORE - 500);
   if (!blackG) return perspectiveSide === 'red' ? MATE_SCORE - 500 : -(MATE_SCORE - 500);
+
+  if (useTacticalHeuristics && pawnOrPieceOnCol && pawnOnColRed && pawnOnColBlack) {
+    let redNearBlackKing = 0;
+    let blackNearRedKing = 0;
+
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.captured) continue;
+      const sign = p.side === perspectiveSide ? 1 : -1;
+
+      if (!p.faceDown) {
+        const t = p.type ?? p.posType;
+        if (t === 'R') {
+          const ownPawns = p.side === 'red' ? pawnOnColRed[p.col] : pawnOnColBlack[p.col];
+          const enemyPawns = p.side === 'red' ? pawnOnColBlack[p.col] : pawnOnColRed[p.col];
+          if (ownPawns === 0 && enemyPawns === 0) score += sign * 24;
+          else if (ownPawns === 0) score += sign * 14;
+
+          const rankFromEnemy = p.side === 'red' ? p.row : 9 - p.row;
+          if (rankFromEnemy === 1 || rankFromEnemy === 2) {
+            score += sign * 18;
+          }
+        } else if (t === 'C' && p.col === 4) {
+          // Pháo đầu aligned on col 4 toward enemy General with screen potential
+          const enemyG = p.side === 'red' ? blackG : redG;
+          if (enemyG.col === 4) {
+            let between = 0;
+            const lo = Math.min(p.row, enemyG.row);
+            const hi = Math.max(p.row, enemyG.row);
+            for (let j = 0; j < pieces.length; j++) {
+              const q = pieces[j];
+              if (!q.captured && q.col === 4 && q.row > lo && q.row < hi) between++;
+            }
+            if (between <= 2) score += sign * (between === 1 ? 26 : 14);
+          }
+        }
+
+        if (t === 'R' || t === 'C' || t === 'H') {
+          const enemyG = p.side === 'red' ? blackG : redG;
+          const dist = Math.abs(p.row - enemyG.row) + Math.abs(p.col - enemyG.col);
+          if (dist <= 4) {
+            if (p.side === 'red') redNearBlackKing++;
+            else blackNearRedKing++;
+          }
+        }
+      } else {
+        // Unmoved high-value slots later in the game lose tempo if blocked
+        const homeRow = p.side === 'red' ? 9 : 0;
+        if (
+          revealedCount >= 10 &&
+          p.row === homeRow &&
+          (p.posType === 'R' || p.posType === 'H')
+        ) {
+          score -= sign * 10;
+        }
+      }
+    }
+
+    // Paired revealed Advisors & Elephants control central & palace lanes strongly in Cờ Úp
+    const redPairBonus = (redRevealedA >= 2 ? 16 : 0) + (redRevealedE >= 2 ? 16 : 0);
+    const blackPairBonus = (blackRevealedA >= 2 ? 16 : 0) + (blackRevealedE >= 2 ? 16 : 0);
+    score += perspectiveSide === 'red' ? redPairBonus - blackPairBonus : blackPairBonus - redPairBonus;
+
+    // King safety pressure
+    if (redNearBlackKing >= 2) {
+      const pressure = redNearBlackKing * 18;
+      score += perspectiveSide === 'red' ? pressure : -pressure;
+    }
+    if (blackNearRedKing >= 2) {
+      const pressure = blackNearRedKing * 18;
+      score += perspectiveSide === 'black' ? pressure : -pressure;
+    }
+  }
 
   if (inCheck(otherSide(perspectiveSide), pieces)) score += 32;
   if (inCheck(perspectiveSide, pieces)) score -= 32;
@@ -186,6 +408,7 @@ interface SearchUndo {
 interface SearchMove {
   piece: Piece;
   move: MoveCandidate;
+  key: number;
   order: number;
 }
 
@@ -193,20 +416,28 @@ function generateLegalSearchMoves(
   pieces: Piece[],
   side: Side,
   capturesOnly: boolean,
+  ttMoveKey: number,
+  killersPly: [number, number] | undefined,
+  history: Map<number, number> | undefined,
 ): SearchMove[] {
   const grid = buildBoardGrid(pieces);
   const pieceById = new Map<number, Piece>();
-  for (const p of pieces) pieceById.set(p.id, p);
+  for (let i = 0; i < pieces.length; i++) {
+    pieceById.set(pieces[i].id, pieces[i]);
+  }
 
   const out: SearchMove[] = [];
-  for (const p of pieces) {
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
     if (p.captured || p.side !== side) continue;
     const candidates = pseudoMoves(p, grid);
-    for (const m of candidates) {
+    for (let j = 0; j < candidates.length; j++) {
+      const m = candidates[j];
       if (capturesOnly && m.capId === null) continue;
+      const key = moveKey(p.row, p.col, m.r, m.c);
       const cap = m.capId !== null ? pieceById.get(m.capId) ?? null : null;
       if (cap && !cap.faceDown && cap.type === 'G') {
-        out.push({ piece: p, move: m, order: 1_000_000 });
+        out.push({ piece: p, move: m, key, order: 1_000_000 });
         continue;
       }
 
@@ -227,13 +458,23 @@ function generateLegalSearchMoves(
       if (!ok) continue;
 
       let order = 0;
-      if (cap) {
-        const capVal = cap.faceDown ? 220 : BASE_PIECE_VALUES[effectiveType(cap)];
+      if (key === ttMoveKey) {
+        order = 500_000;
+      } else if (cap) {
+        const capVal = cap.faceDown ? 240 : BASE_PIECE_VALUES[effectiveType(cap)];
         const attVal = BASE_PIECE_VALUES[effectiveType(p)];
-        order = 10_000 + capVal * 10 - attVal;
+        order = 100_000 + capVal * 10 - attVal;
+      } else {
+        if (killersPly && killersPly[0] === key) order = 20_000;
+        else if (killersPly && killersPly[1] === key) order = 15_000;
+        else if (history) {
+          order = Math.min(10_000, history.get(key) ?? 0);
+        }
       }
-      if (p.faceDown) order += 25;
-      out.push({ piece: p, move: m, order });
+      if (p.faceDown) {
+        order += p.posType === 'R' || p.posType === 'C' || p.posType === 'H' ? 40 : 15;
+      }
+      out.push({ piece: p, move: m, key, order });
     }
   }
 
@@ -241,7 +482,11 @@ function generateLegalSearchMoves(
   return out;
 }
 
-function applySearchMove(piece: Piece, move: MoveCandidate, pieceById: Map<number, Piece>): SearchUndo {
+function applySearchMove(
+  piece: Piece,
+  move: MoveCandidate,
+  pieceById: Map<number, Piece>,
+): SearchUndo {
   const cap = move.capId !== null ? pieceById.get(move.capId) ?? null : null;
   const undo: SearchUndo = {
     piece,
@@ -313,33 +558,54 @@ export function pickBestBotMove(
   const pieceById = new Map<number, Piece>();
   for (const p of searchPieces) pieceById.set(p.id, p);
 
-  const rootMoves = generateLegalSearchMoves(searchPieces, aiSide, false);
+  const rootMoves = generateLegalSearchMoves(searchPieces, aiSide, false, -1, undefined, undefined);
   if (rootMoves.length === 0) return null;
 
   const deadline = Date.now() + cfg.timeMs;
   let nodes = 0;
   let abort = false;
+  let allowTimeAbort = false;
 
   interface TTEntry {
     depth: number;
     flag: 0 | 1 | 2; // 0 exact, 1 lower, 2 upper
     score: number;
+    bestMoveKey: number;
   }
   const tt = new Map<string, TTEntry>();
+  const killers: Array<[number, number]> = [];
+  const history = new Map<number, number>();
+  const pathCounts = new Map<string, number>();
+
+  const rootVisKey = visibleBoardKey(searchPieces, aiSide);
+  pathCounts.set(rootVisKey, 1);
+
+  const recordKiller = (ply: number, k: number) => {
+    const slot = killers[ply] ?? [-1, -1];
+    if (slot[0] !== k) {
+      killers[ply] = [k, slot[0]];
+    }
+  };
 
   const quiescence = (side: Side, alpha: number, beta: number, qPly: number): number => {
     if (abort) return 0;
-    if ((++nodes & 511) === 0 && Date.now() > deadline) {
+    if (allowTimeAbort && (++nodes & 511) === 0 && Date.now() > deadline) {
       abort = true;
       return 0;
     }
 
-    const standPat = evaluateForSide(searchPieces, side, beliefRed, beliefBlack);
-    if (qPly >= 3) return standPat;
+    const standPat = evaluateForSide(
+      searchPieces,
+      side,
+      beliefRed,
+      beliefBlack,
+      cfg.useTacticalHeuristics,
+    );
+    if (qPly >= cfg.quiescenceDepth) return standPat;
     if (standPat >= beta) return beta;
     let a = Math.max(alpha, standPat);
 
-    const caps = generateLegalSearchMoves(searchPieces, side, true);
+    const caps = generateLegalSearchMoves(searchPieces, side, true, -1, undefined, undefined);
     for (let i = 0; i < caps.length; i++) {
       const sm = caps[i];
       const undo = applySearchMove(sm.piece, sm.move, pieceById);
@@ -358,55 +624,169 @@ export function pickBestBotMove(
     alpha: number,
     beta: number,
     ply: number,
+    extLeft: number,
+    allowNull: boolean,
   ): number => {
     if (abort) return 0;
-    if ((++nodes & 511) === 0 && Date.now() > deadline) {
+    if (allowTimeAbort && (++nodes & 511) === 0 && Date.now() > deadline) {
       abort = true;
       return 0;
     }
 
-    const origAlpha = alpha;
     const key = visibleBoardKey(searchPieces, side);
+    const seen = pathCounts.get(key) ?? 0;
+    if (ply > 0 && seen >= 2) {
+      return REPETITION_PENALTY;
+    }
+
+    const origAlpha = alpha;
     const cached = tt.get(key);
-    if (cached && cached.depth >= depth) {
-      if (cached.flag === 0) return cached.score;
-      if (cached.flag === 1 && cached.score > alpha) alpha = cached.score;
-      else if (cached.flag === 2 && cached.score < beta) beta = cached.score;
-      if (alpha >= beta) return cached.score;
+    let ttMoveKey = -1;
+    if (cached) {
+      ttMoveKey = cached.bestMoveKey;
+      if (cached.depth >= depth) {
+        if (cached.flag === 0) return cached.score;
+        if (cached.flag === 1 && cached.score > alpha) alpha = cached.score;
+        else if (cached.flag === 2 && cached.score < beta) beta = cached.score;
+        if (alpha >= beta) return cached.score;
+      }
     }
 
     if (depth <= 0) {
       if (cfg.useQuiescence) return quiescence(side, alpha, beta, 0);
-      return evaluateForSide(searchPieces, side, beliefRed, beliefBlack);
+      return evaluateForSide(
+        searchPieces,
+        side,
+        beliefRed,
+        beliefBlack,
+        cfg.useTacticalHeuristics,
+      );
     }
 
-    const moves = generateLegalSearchMoves(searchPieces, side, false);
+    const inCheckNow = inCheck(side, searchPieces);
+
+    // Null-Move Pruning (safe guard: never when in check or without major pieces)
+    if (
+      cfg.useNullMove &&
+      allowNull &&
+      depth >= 3 &&
+      !inCheckNow &&
+      hasMajorPiece(searchPieces, side)
+    ) {
+      const nullScore = -negamax(
+        otherSide(side),
+        depth - 3,
+        -beta,
+        -beta + 1,
+        ply + 1,
+        extLeft,
+        false,
+      );
+      if (abort) return 0;
+      if (nullScore >= beta && Math.abs(nullScore) < MATE_SCORE - 1000) {
+        return beta;
+      }
+    }
+
+    const moves = generateLegalSearchMoves(
+      searchPieces,
+      side,
+      false,
+      ttMoveKey,
+      killers[ply],
+      history,
+    );
     if (moves.length === 0) {
       return -MATE_SCORE + ply * 10;
     }
 
+    pathCounts.set(key, seen + 1);
+
     let bestScore = -Infinity;
+    let bestMoveKey = moves[0].key;
+    const nextExt = inCheckNow && extLeft > 0 ? extLeft - 1 : extLeft;
+    const extDelta = inCheckNow && extLeft > 0 ? 1 : 0;
+
     for (let i = 0; i < moves.length; i++) {
       const sm = moves[i];
       const cap = sm.move.capId !== null ? pieceById.get(sm.move.capId) : null;
+      const wasFaceDown = sm.piece.faceDown;
       let score: number;
+
       if (cap && !cap.faceDown && cap.type === 'G') {
         score = MATE_SCORE - ply * 10;
       } else {
         const undo = applySearchMove(sm.piece, sm.move, pieceById);
-        score = -negamax(otherSide(side), depth - 1, -beta, -alpha, ply + 1);
+        const childDepth = depth - 1 + extDelta;
+
+        if (
+          cfg.useLmr &&
+          depth >= 3 &&
+          i >= 4 &&
+          !cap &&
+          !inCheckNow &&
+          !wasFaceDown &&
+          childDepth >= 2
+        ) {
+          score = -negamax(
+            otherSide(side),
+            childDepth - 1,
+            -alpha - 1,
+            -alpha,
+            ply + 1,
+            nextExt,
+            true,
+          );
+          if (!abort && score > alpha) {
+            score = -negamax(
+              otherSide(side),
+              childDepth,
+              -beta,
+              -alpha,
+              ply + 1,
+              nextExt,
+              true,
+            );
+          }
+        } else {
+          score = -negamax(
+            otherSide(side),
+            childDepth,
+            -beta,
+            -alpha,
+            ply + 1,
+            nextExt,
+            true,
+          );
+        }
+
         undoSearchMove(undo);
-        if (abort) return 0;
+        if (abort) {
+          pathCounts.set(key, seen);
+          return 0;
+        }
       }
 
-      if (score > bestScore) bestScore = score;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMoveKey = sm.key;
+      }
       if (score > alpha) alpha = score;
-      if (alpha >= beta) break;
+      if (alpha >= beta) {
+        if (!cap) {
+          recordKiller(ply, sm.key);
+          const prevHist = history.get(sm.key) ?? 0;
+          history.set(sm.key, Math.min(10_000, prevHist + depth * depth));
+        }
+        break;
+      }
     }
 
-    if (!abort && tt.size < 40_000) {
+    pathCounts.set(key, seen);
+
+    if (!abort && tt.size < 80_000) {
       const flag: 0 | 1 | 2 = bestScore <= origAlpha ? 2 : bestScore >= beta ? 1 : 0;
-      tt.set(key, { depth, flag, score: bestScore });
+      tt.set(key, { depth, flag, score: bestScore, bestMoveKey });
     }
     return bestScore;
   };
@@ -416,6 +796,7 @@ export function pickBestBotMove(
   let depthReached = 0;
 
   for (let d = 1; d <= cfg.maxDepth; d++) {
+    allowTimeAbort = d > 1;
     abort = false;
     let alpha = -Infinity;
     let iterBest: SearchMove | null = null;
@@ -429,7 +810,7 @@ export function pickBestBotMove(
         s = MATE_SCORE;
       } else {
         const undo = applySearchMove(sm.piece, sm.move, pieceById);
-        s = -negamax(otherSide(aiSide), d - 1, -Infinity, -alpha, 1);
+        s = -negamax(otherSide(aiSide), d - 1, -Infinity, -alpha, 1, cfg.maxExtensions, true);
         undoSearchMove(undo);
         if (abort) break;
       }
@@ -447,6 +828,12 @@ export function pickBestBotMove(
       bestMove = iterBest;
       bestScore = iterScore;
       depthReached = d;
+      // Put iteration PV first for stronger alpha-beta pruning on next depth
+      const pvIdx = rootMoves.indexOf(iterBest);
+      if (pvIdx > 0) {
+        rootMoves.splice(pvIdx, 1);
+        rootMoves.unshift(iterBest);
+      }
     }
     if (abort || Date.now() > deadline) break;
   }
@@ -496,7 +883,7 @@ export function evaluatePublicAdvantage(state: GameState): { scoreCp: number; re
   const publicPieces = clonePieces(state.pieces).map((p) => (p.faceDown ? { ...p, type: null } : p));
   const beliefRed = computeBeliefFaceDownValue(publicPieces, 'red', state, 'red');
   const beliefBlack = computeBeliefFaceDownValue(publicPieces, 'black', state, 'red');
-  const scoreCp = evaluateForSide(publicPieces, 'red', beliefRed, beliefBlack);
+  const scoreCp = evaluateForSide(publicPieces, 'red', beliefRed, beliefBlack, false);
 
   // Smooth logistic curve mapping centipawns (~600 = 1 Rook) to 5%..95%
   const clamped = Math.max(-2400, Math.min(2400, scoreCp));

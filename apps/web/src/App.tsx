@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BOT_LEVEL_DESCRIPTIONS,
+  BOT_LEVEL_ELOS,
   BOT_LEVEL_LABELS,
+  BOT_LEVEL_ORDER,
   CHEST_COST_COINS,
   CO_UP_PUZZLES,
   DAILY_QUEST_TEMPLATES,
@@ -8,6 +11,7 @@ import {
   DEFAULT_EQUIPPED,
   DEFAULT_OWNED,
   NO_CAP_LIMIT,
+  PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
   applyMove,
   createInitialGameState,
@@ -242,7 +246,7 @@ export const App: React.FC = () => {
 
   // Modals & Setup draft state (protects live game until confirmed)
   const [setupOpen, setSetupOpen] = useState(false);
-  const [draftMode, setDraftMode] = useState<'bot' | 'hotseat'>('bot');
+  const [draftMode, setDraftMode] = useState<'bot' | 'hotseat' | 'puzzle'>('bot');
   const [draftBotLevel, setDraftBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
   const [draftRevealMode, setDraftRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
   const [draftSide, setDraftSide] = useState<Side>('red');
@@ -313,6 +317,8 @@ export const App: React.FC = () => {
     }>
   >([]);
   const [activePuzzle, setActivePuzzle] = useState<PuzzleDef>(CO_UP_PUZZLES[0]);
+  const [puzzleStep, setPuzzleStep] = useState(0);
+  const [puzzleSolvedThisRun, setPuzzleSolvedThisRun] = useState(false);
   const [solvedPuzzles, setSolvedPuzzles] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(PUZZLE_DONE_KEY);
@@ -547,6 +553,8 @@ export const App: React.FC = () => {
       setViewPly(null);
       setBotThinking(false);
       setPuzzleBanner(null);
+      setPuzzleStep(0);
+      setPuzzleSolvedThisRun(false);
       setFlipped(nextMode === 'bot' && nextSide === 'black');
       sfx.start();
     },
@@ -565,10 +573,26 @@ export const App: React.FC = () => {
     setHintMessage(null);
     setPendingDrawMove(null);
     setViewPly(null);
-    setPuzzleBanner('Mục tiêu: Đỏ đi thắng hoặc tìm nước sát cục chuẩn Cờ Úp.');
+    setBotThinking(false);
+    setPuzzleStep(0);
+    setPuzzleSolvedThisRun(false);
+    setPuzzleBanner(
+      `${puz.difficulty} · ${puz.category} (${puz.solution.length > 1 ? '2 nước' : '1 nước'}): ${puz.description}`,
+    );
     setFlipped(puz.turn === 'black');
     sfx.start();
   }, []);
+
+  const handleNextPuzzle = useCallback(() => {
+    const curIdx = CO_UP_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
+    const ordered =
+      curIdx >= 0
+        ? [...CO_UP_PUZZLES.slice(curIdx + 1), ...CO_UP_PUZZLES.slice(0, curIdx + 1)]
+        : CO_UP_PUZZLES;
+    const nextUnsolved = ordered.find((p) => !solvedPuzzles.includes(p.id) && p.id !== activePuzzle.id);
+    const fallbackNext = ordered[0] ?? CO_UP_PUZZLES[0];
+    startPuzzle(nextUnsolved ?? fallbackNext);
+  }, [activePuzzle.id, solvedPuzzles, startPuzzle]);
 
   useEffect(() => {
     window.__coUpCommand = (cmd: string) => {
@@ -586,6 +610,13 @@ export const App: React.FC = () => {
           setHintMove(null);
           setHintMessage(null);
           setViewPly(null);
+          if (playMode === 'puzzle') {
+            setPuzzleSolvedThisRun(false);
+            setPuzzleStep((st) => Math.max(0, st - steps));
+            setPuzzleBanner(
+              `${activePuzzle.difficulty} · ${activePuzzle.category}: ${activePuzzle.description}`,
+            );
+          }
         }
       } else if (cmd === 'flipBoard') {
         setFlipped((f) => !f);
@@ -784,36 +815,53 @@ export const App: React.FC = () => {
       }
 
       if (playMode === 'puzzle') {
-        const expected = activePuzzle.solution[0];
-        const isOptimal =
-          expected.fromR === fromR &&
-          expected.fromC === fromC &&
-          expected.toR === toR &&
-          expected.toC === toC;
-        const wonPuzzle = res.state.over && res.state.winner === activePuzzle.turn;
+        const moverSide = localGame.turn;
+        if (moverSide === activePuzzle.turn) {
+          const expected = activePuzzle.solution[puzzleStep];
+          const isExpected =
+            !!expected &&
+            expected.fromR === fromR &&
+            expected.fromC === fromC &&
+            expected.toR === toR &&
+            expected.toC === toC;
+          const isFinalStep = puzzleStep >= activePuzzle.solution.length - 1;
+          const wonPuzzle = res.state.over && res.state.winner === activePuzzle.turn;
+          const solvedNow =
+            wonPuzzle || (activePuzzle.goalType === 'tactic' && isExpected && isFinalStep);
 
-        if (wonPuzzle || isOptimal) {
-          setPuzzleBanner(
-            isOptimal
-              ? 'Chính xác! Bạn đã tìm đúng nước giải tối ưu (+80 Xu).'
-              : 'Đã giải thành công thế cờ! (Gợi ý nước tối ưu cũng khả dụng qua nút Gợi ý)',
-          );
-          if (!solvedPuzzles.includes(activePuzzle.id)) {
-            const next = [...solvedPuzzles, activePuzzle.id];
-            setSolvedPuzzles(next);
-            try {
-              localStorage.setItem(PUZZLE_DONE_KEY, JSON.stringify(next));
-            } catch {
-              // ignore
+          if (solvedNow) {
+            setPuzzleSolvedThisRun(true);
+            setPuzzleBanner(
+              `Chính xác! Đã phá giải "${activePuzzle.title}" (+${activePuzzle.rewardCoins} Xu). Bấm "Thế tiếp theo" để chơi tiếp.`,
+            );
+            if (!solvedPuzzles.includes(activePuzzle.id)) {
+              const next = [...solvedPuzzles, activePuzzle.id];
+              setSolvedPuzzles(next);
+              try {
+                localStorage.setItem(PUZZLE_DONE_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
             }
+            void grantGameReward('puzzle', 0, `puzzle-${activePuzzle.id}`);
+          } else if (isExpected && !isFinalStep && !res.state.over) {
+            setPuzzleStep((s) => s + 1);
+            setPuzzleBanner('Nước mở chuẩn xác! Đối phương đang đỡ — chuẩn bị tung đòn kết liễu.');
+          } else if (!res.state.over) {
+            setPuzzleStep((s) => s + 1);
+            setPuzzleBanner(
+              `Nước này chưa dứt điểm — bấm "Đi lại" để thử hướng khác hoặc xem Gợi ý.`,
+            );
+          } else {
+            setPuzzleSolvedThisRun(false);
+            setPuzzleBanner('Chưa giải được thế cờ — bấm "Đi lại" hoặc "Giải lại" để thử lại.');
           }
-          void grantGameReward('puzzle', 0, `puzzle-${activePuzzle.id}`);
-        } else if (!res.state.over) {
-          setPuzzleBanner(
-            `Nước này chưa dứt điểm được đối phương — gợi ý: ${activePuzzle.hint}`,
-          );
         } else {
-          setPuzzleBanner('Chưa giải được thế cờ — bấm "Đi lại" để thử nước khác.');
+          // Opponent reply inside multi-move puzzle
+          setPuzzleStep((s) => s + 1);
+          if (!res.state.over && puzzleStep + 1 >= activePuzzle.solution.length - 1) {
+            setPuzzleBanner('Đến lượt bạn tung đòn kết liễu cuối cùng!');
+          }
         }
       }
     },
@@ -822,23 +870,59 @@ export const App: React.FC = () => {
       localGame,
       humanSide,
       activePuzzle,
+      puzzleStep,
       solvedPuzzles,
       showToast,
       grantGameReward,
     ],
   );
 
-  // Bot reply in Bot mode AND opponent reply in Puzzle mode when player plays non-terminating move
+  // Bot reply in Bot mode AND opponent reply in Puzzle mode when unsolved
   useEffect(() => {
     if (localGame.over) return;
     const isBotTurn = playMode === 'bot' && localGame.turn !== humanSide;
-    const isPuzzleReplyTurn = playMode === 'puzzle' && localGame.turn !== activePuzzle.turn;
+    const isPuzzleReplyTurn =
+      playMode === 'puzzle' && !puzzleSolvedThisRun && localGame.turn !== activePuzzle.turn;
     if (!isBotTurn && !isPuzzleReplyTurn) return;
 
     let cancelled = false;
     setBotThinking(true);
-    const delayLevel = isPuzzleReplyTurn ? 'medium' : botLevel;
-    void computeBotMoveAsync(localGame, delayLevel).then((pick) => {
+    if (isPuzzleReplyTurn) {
+      const scriptedReply = activePuzzle.solution[puzzleStep];
+      const timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (scriptedReply) {
+          const check = applyMove(
+            localGame,
+            scriptedReply.fromR,
+            scriptedReply.fromC,
+            scriptedReply.toR,
+            scriptedReply.toC,
+          );
+          if (check.ok) {
+            setBotThinking(false);
+            executeMove(
+              scriptedReply.fromR,
+              scriptedReply.fromC,
+              scriptedReply.toR,
+              scriptedReply.toC,
+            );
+            return;
+          }
+        }
+        void computeBotMoveAsync(localGame, 'hard').then((pick) => {
+          if (cancelled) return;
+          setBotThinking(false);
+          if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
+        });
+      }, 320);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
+    void computeBotMoveAsync(localGame, botLevel).then((pick) => {
       if (cancelled) return;
       setBotThinking(false);
       if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
@@ -846,7 +930,17 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [playMode, localGame, humanSide, botLevel, activePuzzle.turn, executeMove]);
+  }, [
+    playMode,
+    localGame,
+    humanSide,
+    botLevel,
+    activePuzzle.turn,
+    activePuzzle.solution,
+    puzzleStep,
+    puzzleSolvedThisRun,
+    executeMove,
+  ]);
 
   const handleSquareTap = (r: number, c: number) => {
     if (isReplaying) {
@@ -921,7 +1015,15 @@ export const App: React.FC = () => {
     };
 
     if (playMode === 'puzzle') {
-      applyHintVisual(activePuzzle.solution[0], activePuzzle.hint);
+      const hintStep = activePuzzle.solution[puzzleStep] ?? activePuzzle.solution[0];
+      if (hintStep && localGame.log.length === puzzleStep) {
+        applyHintVisual(hintStep, activePuzzle.hint);
+        return;
+      }
+      setBotThinking(true);
+      const pick = await computeBotMoveAsync(localGame, 'hard');
+      setBotThinking(false);
+      if (pick) applyHintVisual(pick, activePuzzle.hint);
       return;
     }
     setBotThinking(true);
@@ -1237,7 +1339,7 @@ export const App: React.FC = () => {
       const isHuman = s === humanSide;
       return {
         name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]}`,
-        elo: isHuman ? profile.elo : botLevel === 'master' ? 1850 : botLevel === 'hard' ? 1600 : 1320,
+        elo: isHuman ? profile.elo : BOT_LEVEL_ELOS[botLevel],
         color: isHuman ? profile.avatarColor : '#475060',
         clock: null,
         frame: isHuman ? wallet.equipped.avatarFrame : ('none' as const),
@@ -1303,7 +1405,7 @@ export const App: React.FC = () => {
   };
 
   const openSetupModal = () => {
-    setDraftMode(playMode === 'hotseat' ? 'hotseat' : 'bot');
+    setDraftMode(playMode === 'hotseat' ? 'hotseat' : playMode === 'puzzle' ? 'puzzle' : 'bot');
     setDraftBotLevel(botLevel);
     setDraftRevealMode(revealMode);
     setDraftSide(humanSide);
@@ -1311,6 +1413,11 @@ export const App: React.FC = () => {
   };
 
   const applySetupChoice = () => {
+    if (draftMode === 'puzzle') {
+      setSetupOpen(false);
+      handleNextPuzzle();
+      return;
+    }
     if (liveGame.log.length > 0 && !liveGame.over && playMode !== 'online') {
       setSetupOpen(false);
       setConfirmNewGameModal(true);
@@ -1742,13 +1849,18 @@ export const App: React.FC = () => {
                         {playMode === 'puzzle' ? 'Giải lại' : 'Ván mới'}
                       </button>
                       {playMode === 'puzzle' && (
-                        <button
-                          type="button"
-                          className="glass-btn"
-                          onClick={() => startNewLocalGame('bot')}
-                        >
-                          Thoát Cờ Thế
-                        </button>
+                        <>
+                          <button type="button" className="glass-btn" onClick={handleNextPuzzle}>
+                            Thế tiếp theo
+                          </button>
+                          <button
+                            type="button"
+                            className="glass-btn"
+                            onClick={() => startNewLocalGame('bot')}
+                          >
+                            Thoát Cờ Thế
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1763,6 +1875,13 @@ export const App: React.FC = () => {
                           setUndoStack((s) => s.slice(0, s.length - steps));
                           setLocalGame(prev);
                           setSelectedId(null);
+                          if (playMode === 'puzzle') {
+                            setPuzzleSolvedThisRun(false);
+                            setPuzzleStep((st) => Math.max(0, st - steps));
+                            setPuzzleBanner(
+                              `${activePuzzle.difficulty} · ${activePuzzle.category}: ${activePuzzle.description}`,
+                            );
+                          }
                           setLegalMoves([]);
                           setHintMove(null);
                           setHintMessage(null);
@@ -2196,23 +2315,35 @@ export const App: React.FC = () => {
               >
                 2 Người
               </button>
+              <button
+                type="button"
+                className={`seg-btn${draftMode === 'puzzle' ? ' active' : ''}`}
+                onClick={() => setDraftMode('puzzle')}
+              >
+                Cờ Thế ({CO_UP_PUZZLES.length})
+              </button>
             </div>
 
             {draftMode === 'bot' && (
               <>
                 <label className="field-label">
-                  Độ khó AI:
+                  Độ khó AI (6 cấp):
                   <select
                     className="glass-input input-box"
                     value={draftBotLevel}
                     onChange={(e) => setDraftBotLevel(e.target.value as BotLevel)}
                   >
-                    <option value="easy">Dễ (Tập sự)</option>
-                    <option value="medium">Vừa (Chuẩn)</option>
-                    <option value="hard">Khó (Cao thủ)</option>
-                    <option value="master">Đại sư</option>
+                    {BOT_LEVEL_ORDER.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {BOT_LEVEL_LABELS[lvl]} (~{BOT_LEVEL_ELOS[lvl]} Elo)
+                      </option>
+                    ))}
                   </select>
                 </label>
+
+                <div className="setup-level-note">
+                  <strong>{BOT_LEVEL_LABELS[draftBotLevel]}:</strong> {BOT_LEVEL_DESCRIPTIONS[draftBotLevel]}
+                </div>
 
                 <label className="field-label">
                   Cầm quân:
@@ -2228,21 +2359,61 @@ export const App: React.FC = () => {
               </>
             )}
 
-            <label className="field-label">
-              Chế độ ăn quân úp:
-              <select
-                className="glass-input input-box"
-                value={draftRevealMode}
-                onChange={(e) => setDraftRevealMode(e.target.value as RevealMode)}
-              >
-                <option value="flip">Lật quân ăn (Mặc định)</option>
-                <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
-                <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
-              </select>
-            </label>
+            {draftMode === 'puzzle' && (
+              <div className="stack-gap" style={{ gap: 8 }}>
+                <p className="hint-note">
+                  Chọn nhanh độ khó để giải ngay thế cờ tiếp theo ({solvedPuzzles.length}/{CO_UP_PUZZLES.length} đã giải):
+                </p>
+                <div className="setup-puzzle-grid">
+                  {PUZZLE_DIFFICULTIES.map((diff) => {
+                    const list = CO_UP_PUZZLES.filter((p) => p.difficulty === diff);
+                    const nextOne = list.find((p) => !solvedPuzzles.includes(p.id)) ?? list[0];
+                    const doneCnt = list.filter((p) => solvedPuzzles.includes(p.id)).length;
+                    return (
+                      <button
+                        key={diff}
+                        type="button"
+                        className="glass-btn"
+                        onClick={() => {
+                          setSetupOpen(false);
+                          if (nextOne) startPuzzle(nextOne);
+                        }}
+                      >
+                        {diff} ({doneCnt}/{list.length})
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  className="glass-btn"
+                  onClick={() => {
+                    setSetupOpen(false);
+                    setNavTab('compete');
+                  }}
+                >
+                  Mở kho {CO_UP_PUZZLES.length} bài Cờ Thế
+                </button>
+              </div>
+            )}
+
+            {draftMode !== 'puzzle' && (
+              <label className="field-label">
+                Chế độ ăn quân úp:
+                <select
+                  className="glass-input input-box"
+                  value={draftRevealMode}
+                  onChange={(e) => setDraftRevealMode(e.target.value as RevealMode)}
+                >
+                  <option value="flip">Lật quân ăn (Mặc định)</option>
+                  <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
+                  <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
+                </select>
+              </label>
+            )}
 
             <button type="button" className="glass-cta" onClick={applySetupChoice}>
-              Áp dụng & Bắt đầu ván mới
+              {draftMode === 'puzzle' ? 'Vào thế cờ chưa giải tiếp theo' : 'Áp dụng & Bắt đầu ván mới'}
             </button>
           </div>
         </div>
@@ -2262,7 +2433,11 @@ export const App: React.FC = () => {
                 className="glass-cta"
                 onClick={() => {
                   setConfirmNewGameModal(false);
-                  startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+                  if (draftMode !== 'puzzle') {
+                    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+                  } else {
+                    handleNextPuzzle();
+                  }
                 }}
               >
                 Xác nhận ván mới
