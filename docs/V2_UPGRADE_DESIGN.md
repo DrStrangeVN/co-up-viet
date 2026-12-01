@@ -21,6 +21,6 @@
 - **Thanh Thế Trận Công Bằng (Eval Bar)**:
   - Chỉ tính trên thông tin công khai (tuyệt đối không đọc mặt quân úp), tự động tắt khi đấu Online xếp hạng để giữ công bằng thi đấu.
 - **Hệ thống Thi Đấu & Kho Quà Tặng (Retention Loop)**:
-  - **7 Danh hiệu Việt Nam**: `Tập Sự` → `Kỳ Sĩ` → `Kỳ Thủ` → `Kỳ Sư` → `Đại Sư` → `Kỳ Vương` → `Kỳ Thánh`.
+  - **9 Bậc Xưng Danh Việt Nam**: `Tân Binh` → `Kỳ Đồng` → `Kỳ Sĩ` → `Kỳ Thủ` → `Kiện Tướng` → `Đại Kiện Tướng` → `Cao Thủ` → `Đại Sư` → `Kỳ Thánh` (kèm danh hiệu `Vô Địch Mùa X` theo từng mùa giải).
   - **3 Giải Đấu Arena**: `Cúp Cờ Chớp Hoàng Hôn (5+3)`, `Đấu Trường Cờ Nhanh Việt Nam (10+5)`, `Giải Cao Thủ Ẩn Quân (10+5 · chỉ người ăn thấy)` lưu bảng điểm & chuỗi thắng trên Cloudflare SQLite.
   - **Kho Quà Tặng**: Điểm danh 7 ngày, Nhiệm vụ hằng ngày, Rương Kỳ Thủ (200 Xu), và 17 vật phẩm trang trí (Mặt bàn, Bộ quân 3D, Khung Avatar, Hiệu ứng ăn quân) trang bị trực tiếp lên bàn cờ.

@@ -7,10 +7,12 @@ import {
   type BoardSkinId,
   type CaptureEffectId,
   type GameState,
+  type MatchEloSummary,
   type MoveCandidate,
   type Piece,
   type PieceSkinId,
   type Side,
+  type ViewerRole,
 } from '@co-up/game-core';
 
 interface BoardProps {
@@ -27,6 +29,9 @@ interface BoardProps {
   showEvalBar: boolean;
   evalData: { scoreCp: number; redWinPct: number };
   drawWarnText: string | null;
+  eloSummary?: MatchEloSummary | null;
+  nonRatedNotice?: string | null;
+  yourSeat?: ViewerRole;
   onConfirmDrawWarn: () => void;
   onCancelDrawWarn: () => void;
   onSquareTap: (r: number, c: number) => void;
@@ -87,6 +92,9 @@ export const Board: React.FC<BoardProps> = memo(
     showEvalBar,
     evalData,
     drawWarnText,
+    eloSummary = null,
+    nonRatedNotice = null,
+    yourSeat = 'red',
     onConfirmDrawWarn,
     onCancelDrawWarn,
     onSquareTap,
@@ -246,8 +254,9 @@ export const Board: React.FC<BoardProps> = memo(
       };
     }, [flipped, boardSkin, palette]);
 
-    const redInCheck = !game.over && inCheck('red', game.pieces);
-    const blackInCheck = !game.over && inCheck('black', game.pieces);
+    const gameMode = game.gameMode ?? 'co_up';
+    const redInCheck = !game.over && inCheck('red', game.pieces, gameMode);
+    const blackInCheck = !game.over && inCheck('black', game.pieces, gameMode);
     const checkSide: Side | null = redInCheck ? 'red' : blackInCheck ? 'black' : null;
 
     const isCheckedGeneral = (p: Piece): boolean => {
@@ -309,7 +318,7 @@ export const Board: React.FC<BoardProps> = memo(
               borderColor: palette.frame,
             }}
             role="application"
-            aria-label="Bàn cờ úp 9 cột 10 hàng"
+            aria-label={gameMode === 'co_tuong' ? 'Bàn cờ tướng 9 cột 10 hàng' : 'Bàn cờ úp 9 cột 10 hàng'}
           >
             <canvas ref={canvasRef} aria-hidden="true" />
 
@@ -414,10 +423,62 @@ export const Board: React.FC<BoardProps> = memo(
                 </p>
                 <p className="win-sub">
                   {game.winReason}
-                  {game.revealMode !== 'flip'
+                  {game.revealMode !== 'flip' && gameMode !== 'co_tuong'
                     ? ' Các quân úp đã ăn nay được lật lên trong danh sách.'
                     : ''}
                 </p>
+                {eloSummary && (
+                  <div className="win-elo-box">
+                    {eloSummary.rated ? (
+                      (() => {
+                        const mine =
+                          yourSeat === 'black'
+                            ? eloSummary.black
+                            : yourSeat === 'red'
+                              ? eloSummary.red
+                              : eloSummary.red;
+                        if (!mine) return null;
+                        const sign = mine.delta > 0 ? `+${mine.delta}` : `${mine.delta}`;
+                        return (
+                          <>
+                            <div className="win-elo-line">
+                              <span>
+                                Elo {mine.oldElo} → <strong>{mine.newElo}</strong>
+                              </span>
+                              <span
+                                className={`elo-delta ${
+                                  mine.delta > 0 ? 'pos' : mine.delta < 0 ? 'neg' : 'zero'
+                                }`}
+                              >
+                                ({sign})
+                              </span>
+                              <span className="glass-dot-tag compact">K={mine.kFactor}</span>
+                            </div>
+                            {mine.rankDirection === 'promoted' && (
+                              <p className="win-rank-change promoted">
+                                Thăng hạng: {mine.oldTierName} → {mine.newTierName}!
+                              </p>
+                            )}
+                            {mine.rankDirection === 'demoted' && (
+                              <p className="win-rank-change demoted">
+                                Xuống hạng: {mine.oldTierName} → {mine.newTierName}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()
+                    ) : (
+                      <p className="hint-note" style={{ margin: 0 }}>
+                        {eloSummary.reason}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {!eloSummary && nonRatedNotice && (
+                  <p className="win-elo-box hint-note" style={{ margin: '0 0 10px' }}>
+                    {nonRatedNotice}
+                  </p>
+                )}
                 {onNewOrRematch && (
                   <button className="glass-cta" type="button" onClick={onNewOrRematch}>
                     {winActionLabel}

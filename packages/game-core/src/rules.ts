@@ -1,4 +1,5 @@
 import type {
+  GameMode,
   GameState,
   MoveCandidate,
   MoveRecord,
@@ -11,6 +12,11 @@ import type {
   TimeControlSpec,
   ViewerRole,
 } from './types.js';
+
+export const GAME_MODE_LABELS: Record<GameMode, string> = {
+  co_up: 'Cờ Úp',
+  co_tuong: 'Cờ Tướng',
+};
 
 export const NO_CAP_LIMIT = 120; // 60 moves per side
 
@@ -155,6 +161,47 @@ export function createInitialPieces(rng: (maxExclusive: number) => number = cryp
   return pieces;
 }
 
+/**
+ * Standard open Xiangqi (Cờ Tướng truyền thống) starting setup:
+ * all 32 pieces are face-up at their canonical positions from move 1.
+ */
+export function createInitialXiangqiPieces(): Piece[] {
+  const pieces: Piece[] = [];
+  let nextId = 1;
+
+  for (const side of ['black', 'red'] as const) {
+    const backRow = side === 'black' ? 0 : 9;
+    const cannonRow = side === 'black' ? 2 : 7;
+    const pawnRow = side === 'black' ? 3 : 6;
+
+    const add = (r: number, c: number, posType: PieceType) => {
+      pieces.push({
+        id: nextId++,
+        side,
+        type: posType,
+        posType,
+        faceDown: false,
+        row: r,
+        col: c,
+        captured: false,
+        capturedBy: null,
+        capSeq: 0,
+      });
+    };
+
+    for (let c = 0; c < 9; c++) {
+      add(backRow, c, BACK_RANK[c]);
+    }
+    add(cannonRow, 1, 'C');
+    add(cannonRow, 7, 'C');
+    for (const pc of PAWN_COLS) {
+      add(pawnRow, pc, 'P');
+    }
+  }
+
+  return pieces;
+}
+
 export function buildBoardGrid(pieces: readonly Piece[]): (Piece | null)[] {
   const grid: (Piece | null)[] = new Array(90).fill(null);
   for (let i = 0; i < pieces.length; i++) {
@@ -171,10 +218,14 @@ export function effectiveType(p: Pick<Piece, 'faceDown' | 'posType' | 'type'>): 
   return p.type ?? p.posType;
 }
 
-export function pseudoMoves(p: Piece, grid: readonly (Piece | null)[]): MoveCandidate[] {
+export function pseudoMoves(
+  p: Piece,
+  grid: readonly (Piece | null)[],
+  gameMode: GameMode = 'co_up',
+): MoveCandidate[] {
   const moves: MoveCandidate[] = [];
   const eff = effectiveType(p);
-  const free = !p.faceDown; // Revealed Sĩ / Tượng can move anywhere on the board
+  const free = gameMode !== 'co_tuong' && !p.faceDown; // In Cờ Úp, revealed Sĩ / Tượng roam the board; Cờ Tướng restricts them
   const r = p.row;
   const c = p.col;
 
@@ -312,6 +363,7 @@ export function attacksSquare(
   grid: readonly (Piece | null)[],
   tr: number,
   tc: number,
+  gameMode: GameMode = 'co_up',
 ): boolean {
   const eff = effectiveType(p);
   const r = p.row;
@@ -353,7 +405,7 @@ export function attacksSquare(
   if (eff === 'E') {
     if (Math.abs(dr) !== 2 || Math.abs(dc) !== 2) return false;
     if (at(r + dr / 2, c + dc / 2)) return false;
-    if (p.faceDown) {
+    if (p.faceDown || gameMode === 'co_tuong') {
       if (p.side === 'red' && tr < 5) return false;
       if (p.side === 'black' && tr > 4) return false;
     }
@@ -361,7 +413,7 @@ export function attacksSquare(
   }
   if (eff === 'A') {
     if (Math.abs(dr) !== 1 || Math.abs(dc) !== 1) return false;
-    if (p.faceDown && !inPalace(p.side, tr, tc)) return false;
+    if ((p.faceDown || gameMode === 'co_tuong') && !inPalace(p.side, tr, tc)) return false;
     return true;
   }
   if (eff === 'G') {
@@ -398,28 +450,33 @@ export function squareAttacked(
   tr: number,
   tc: number,
   bySide: Side,
+  gameMode: GameMode = 'co_up',
 ): boolean {
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i];
-    if (!p.captured && p.side === bySide && attacksSquare(p, grid, tr, tc)) {
+    if (!p.captured && p.side === bySide && attacksSquare(p, grid, tr, tc, gameMode)) {
       return true;
     }
   }
   return false;
 }
 
-export function inCheck(side: Side, pieces: readonly Piece[]): boolean {
+export function inCheck(side: Side, pieces: readonly Piece[], gameMode: GameMode = 'co_up'): boolean {
   const g = findGeneral(pieces, side);
   if (!g) return false;
   const grid = buildBoardGrid(pieces);
-  return squareAttacked(pieces, grid, g.row, g.col, otherSide(side));
+  return squareAttacked(pieces, grid, g.row, g.col, otherSide(side), gameMode);
 }
 
-export function legalMovesForPiece(piece: Piece, pieces: readonly Piece[]): MoveCandidate[] {
+export function legalMovesForPiece(
+  piece: Piece,
+  pieces: readonly Piece[],
+  gameMode: GameMode = 'co_up',
+): MoveCandidate[] {
   if (piece.captured) return [];
   const grid = buildBoardGrid(pieces);
   const res: MoveCandidate[] = [];
-  const candidates = pseudoMoves(piece, grid);
+  const candidates = pseudoMoves(piece, grid, gameMode);
 
   const pieceById = new Map<number, Piece>();
   for (const q of pieces) pieceById.set(q.id, q);
@@ -445,7 +502,7 @@ export function legalMovesForPiece(piece: Piece, pieces: readonly Piece[]): Move
       continue;
     }
     const sgrid = buildBoardGrid(sim);
-    if (!squareAttacked(sim, sgrid, g.row, g.col, otherSide(piece.side))) {
+    if (!squareAttacked(sim, sgrid, g.row, g.col, otherSide(piece.side), gameMode)) {
       res.push(m);
     }
   }
@@ -458,11 +515,15 @@ export interface PieceMovePair {
   move: MoveCandidate;
 }
 
-export function allLegalMoves(side: Side, pieces: readonly Piece[]): PieceMovePair[] {
+export function allLegalMoves(
+  side: Side,
+  pieces: readonly Piece[],
+  gameMode: GameMode = 'co_up',
+): PieceMovePair[] {
   const out: PieceMovePair[] = [];
   for (const p of pieces) {
     if (p.captured || p.side !== side) continue;
-    for (const move of legalMovesForPiece(p, pieces)) {
+    for (const move of legalMovesForPiece(p, pieces, gameMode)) {
       out.push({ piece: p, move });
     }
   }
@@ -498,6 +559,7 @@ export function materialDead(pieces: readonly Piece[]): boolean {
 export function computeUnprotectedChasedKeys(
   pieces: readonly Piece[],
   attackerSide: Side,
+  gameMode: GameMode = 'co_up',
 ): string[] {
   const defenderSide = otherSide(attackerSide);
   const grid = buildBoardGrid(pieces);
@@ -508,8 +570,8 @@ export function computeUnprotectedChasedKeys(
     const eff = effectiveType(target);
     if (eff === 'G' || eff === 'P') continue;
     if (
-      squareAttacked(pieces, grid, target.row, target.col, attackerSide) &&
-      !squareAttacked(pieces, grid, target.row, target.col, defenderSide)
+      squareAttacked(pieces, grid, target.row, target.col, attackerSide, gameMode) &&
+      !squareAttacked(pieces, grid, target.row, target.col, defenderSide, gameMode)
     ) {
       keys.push(String(target.id));
     }
@@ -616,12 +678,18 @@ export function createInitialGameState(
   revealMode: RevealMode = 'flip',
   piecesOverride?: Piece[],
   turn: Side = 'red',
+  gameMode: GameMode = 'co_up',
 ): GameState {
-  const pieces = piecesOverride ? clonePieces(piecesOverride) : createInitialPieces();
+  const pieces = piecesOverride
+    ? clonePieces(piecesOverride)
+    : gameMode === 'co_tuong'
+      ? createInitialXiangqiPieces()
+      : createInitialPieces();
   return {
     pieces,
     turn,
     revealMode,
+    gameMode,
     over: false,
     winner: null,
     winReason: '',
@@ -644,6 +712,7 @@ export function previewMoveOutcomeWarning(
 ): string | null {
   const piece = state.pieces.find((p) => p.id === pieceId);
   if (!piece) return null;
+  const gameMode: GameMode = state.gameMode ?? 'co_up';
 
   if (move.capId === null && state.noCapPlies + 1 >= NO_CAP_LIMIT) {
     return `Đi nước này sẽ đủ ${NO_CAP_LIMIT} lượt liên tiếp không ăn quân — theo luật 60 nước (60 nước mỗi bên), ván cờ sẽ HÒA ngay. Bạn có thể chọn nước khác, ví dụ một nước ăn quân, để chơi tiếp.`;
@@ -671,10 +740,10 @@ export function previewMoveOutcomeWarning(
   }
   if (cnt + 1 >= 3) {
     const baseChased = state.plyChasedTargets ?? [];
-    const simChased = computeUnprotectedChasedKeys(sim, piece.side);
+    const simChased = computeUnprotectedChasedKeys(sim, piece.side, gameMode);
     const out = evaluateRepetitionOutcome(
       [...state.posHistory, nextHash],
-      [...state.plyChecks, inCheck(otherSide(piece.side), sim)],
+      [...state.plyChecks, inCheck(otherSide(piece.side), sim, gameMode)],
       [...state.plyMovers, piece.side],
       [...baseChased, simChased],
     );
@@ -714,6 +783,7 @@ export function applyMove(
   if (state.over) {
     return { ok: false, error: 'Ván cờ đã kết thúc.' };
   }
+  const gameMode: GameMode = state.gameMode ?? 'co_up';
   const mover = state.pieces.find(
     (p) => !p.captured && p.side === state.turn && p.row === fromR && p.col === fromC,
   );
@@ -721,10 +791,13 @@ export function applyMove(
     return { ok: false, error: 'Không tìm thấy quân hợp lệ tại ô xuất phát.' };
   }
 
-  const legal = legalMovesForPiece(mover, state.pieces);
+  const legal = legalMovesForPiece(mover, state.pieces, gameMode);
   const chosen = legal.find((m) => m.r === toR && m.c === toC);
   if (!chosen) {
-    return { ok: false, error: 'Nước đi không hợp lệ theo luật Cờ Úp.' };
+    return {
+      ok: false,
+      error: `Nước đi không hợp lệ theo luật ${GAME_MODE_LABELS[gameMode]}.`,
+    };
   }
 
   const nextPieces = clonePieces(state.pieces);
@@ -779,12 +852,12 @@ export function applyMove(
   if (noteParts.length > 0) moveText += ` — ${noteParts.join(', ')}`;
 
   const nextTurn = otherSide(nextMover.side);
-  const gaveCheck = inCheck(nextTurn, nextPieces);
+  const gaveCheck = inCheck(nextTurn, nextPieces, gameMode);
   const nextPlyChecks = [...state.plyChecks, gaveCheck];
   const nextPlyMovers = [...state.plyMovers, nextMover.side];
   const nextPlyChasedTargets = [
     ...(state.plyChasedTargets ?? []),
-    computeUnprotectedChasedKeys(nextPieces, nextMover.side),
+    computeUnprotectedChasedKeys(nextPieces, nextMover.side, gameMode),
   ];
   const nextPosHistory = [...state.posHistory, visiblePositionHash(nextPieces, nextTurn)];
   const nextNoCapPlies = capturedPiece ? 0 : state.noCapPlies + 1;
@@ -816,7 +889,7 @@ export function applyMove(
       over = true;
       winner = null;
       winReason = 'Hòa: hai bên không còn quân đủ sức chiếu bí — chỉ còn Tướng, Sĩ, Tượng.';
-    } else if (allLegalMoves(nextTurn, nextPieces).length === 0) {
+    } else if (allLegalMoves(nextTurn, nextPieces, gameMode).length === 0) {
       over = true;
       winner = nextMover.side;
       winReason = gaveCheck
@@ -849,6 +922,7 @@ export function applyMove(
     pieces: nextPieces,
     turn: nextTurn,
     revealMode: state.revealMode,
+    gameMode,
     over,
     winner,
     winReason,

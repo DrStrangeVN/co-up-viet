@@ -1,31 +1,153 @@
+import type { RankEmblemMaterial, RankTierId } from './types.js';
+
 export interface RankTier {
-  id: 'tap-su' | 'ky-si' | 'ky-thu' | 'ky-su' | 'dai-su' | 'ky-vuong' | 'ky-thanh';
+  id: RankTierId;
+  index: number;
   name: string;
   badge: string;
+  emblemLabel: string;
+  material: RankEmblemMaterial;
+  meaning: string;
   color: string;
   accent: string;
   minElo: number;
   nextElo: number | null;
 }
 
-export interface PlayerRankProgress extends RankTier {
-  elo: number;
-  progressPct: number;
-  pointsToNext: number;
-}
-
 export const RANK_TIERS: RankTier[] = [
-  { id: 'tap-su', name: 'Tập Sự', badge: '卒', color: '#7b6c58', accent: '#b8a890', minElo: 0, nextElo: 1100 },
-  { id: 'ky-si', name: 'Kỳ Sĩ', badge: '仕', color: '#3b7a57', accent: '#7bc49a', minElo: 1100, nextElo: 1300 },
-  { id: 'ky-thu', name: 'Kỳ Thủ', badge: '馬', color: '#2b6cb0', accent: '#7bb5f0', minElo: 1300, nextElo: 1500 },
-  { id: 'ky-su', name: 'Kỳ Sư', badge: '炮', color: '#7b3fa0', accent: '#c08ae6', minElo: 1500, nextElo: 1700 },
-  { id: 'dai-su', name: 'Đại Sư', badge: '車', color: '#b84b24', accent: '#f08a65', minElo: 1700, nextElo: 1900 },
-  { id: 'ky-vuong', name: 'Kỳ Vương', badge: '將', color: '#b8860b', accent: '#f7cf54', minElo: 1900, nextElo: 2100 },
-  { id: 'ky-thanh', name: 'Kỳ Thánh', badge: '帥', color: '#9e1c1c', accent: '#ffd700', minElo: 2100, nextElo: null },
+  {
+    id: 'tan-binh',
+    index: 0,
+    name: 'Tân Binh',
+    badge: '卒',
+    emblemLabel: 'Khắc gỗ / Đồng thô',
+    material: 'wood-bronze',
+    meaning: 'Mới tập chơi, đang làm quen luật',
+    color: '#7a624b',
+    accent: '#b09172',
+    minElo: 0,
+    nextElo: 1000,
+  },
+  {
+    id: 'ky-dong',
+    index: 1,
+    name: 'Kỳ Đồng',
+    badge: '兵',
+    emblemLabel: 'Đồng',
+    material: 'bronze',
+    meaning: 'Nắm cơ bản, chơi được ván hoàn chỉnh',
+    color: '#9c5a2d',
+    accent: '#d48b55',
+    minElo: 1000,
+    nextElo: 1200,
+  },
+  {
+    id: 'ky-si',
+    index: 2,
+    name: 'Kỳ Sĩ',
+    badge: '士',
+    emblemLabel: 'Bạc',
+    material: 'silver',
+    meaning: 'Mức trung bình (điểm khởi đầu 1200)',
+    color: '#5f6f82',
+    accent: '#9fb0c4',
+    minElo: 1200,
+    nextElo: 1400,
+  },
+  {
+    id: 'ky-thu',
+    index: 3,
+    name: 'Kỳ Thủ',
+    badge: '馬',
+    emblemLabel: 'Vàng',
+    material: 'gold',
+    meaning: 'Hiểu chiến thuật, đánh có tính toán',
+    color: '#b78114',
+    accent: '#ecc347',
+    minElo: 1400,
+    nextElo: 1600,
+  },
+  {
+    id: 'kien-tuong',
+    index: 4,
+    name: 'Kiện Tướng',
+    badge: '車',
+    emblemLabel: 'Bạch kim',
+    material: 'platinum',
+    meaning: 'Chơi bài bản, ít sai lầm sơ đẳng',
+    color: '#2d7d7d',
+    accent: '#63c6c6',
+    minElo: 1600,
+    nextElo: 1800,
+  },
+  {
+    id: 'dai-kien-tuong',
+    index: 5,
+    name: 'Đại Kiện Tướng',
+    badge: '砲',
+    emblemLabel: 'Kim cương',
+    material: 'diamond',
+    meaning: 'Đọc cờ sâu, khai cuộc – trung cuộc chắc',
+    color: '#2563eb',
+    accent: '#6ea8ff',
+    minElo: 1800,
+    nextElo: 2000,
+  },
+  {
+    id: 'cao-thu',
+    index: 6,
+    name: 'Cao Thủ',
+    badge: '象',
+    emblemLabel: 'Kim cương đỏ',
+    material: 'crimson-diamond',
+    meaning: 'Top cao thủ thường trực server',
+    color: '#c2273c',
+    accent: '#f06277',
+    minElo: 2000,
+    nextElo: 2200,
+  },
+  {
+    id: 'dai-su',
+    index: 7,
+    name: 'Đại Sư',
+    badge: '帥',
+    emblemLabel: 'Vương miện vàng',
+    material: 'gold-crown',
+    meaning: 'Đẳng cấp bán chuyên / chuyên nghiệp',
+    color: '#b87409',
+    accent: '#ffd15c',
+    minElo: 2200,
+    nextElo: 2400,
+  },
+  {
+    id: 'ky-thanh',
+    index: 8,
+    name: 'Kỳ Thánh',
+    badge: '龍',
+    emblemLabel: 'Vương miện rồng',
+    material: 'dragon-crown',
+    meaning: 'Đỉnh cao tuyệt đối, chỉ 1–3% đứng đầu',
+    color: '#8f1622',
+    accent: '#ff707d',
+    minElo: 2400,
+    nextElo: null,
+  },
 ];
 
+export interface PlayerRankProgress {
+  tier: RankTier;
+  progressPct: number;
+  eloToNext: number | null;
+}
+
+export interface RankChangeResult {
+  oldTier: RankTier;
+  newTier: RankTier;
+  direction: 'promoted' | 'demoted' | 'same';
+}
+
 export function getRankTier(elo: number): PlayerRankProgress {
-  const safeElo = Number.isFinite(elo) ? Math.max(400, Math.round(elo)) : 1200;
+  const safeElo = Number.isFinite(elo) ? Math.max(0, Math.round(elo)) : 1200;
   let tier = RANK_TIERS[0];
   for (let i = RANK_TIERS.length - 1; i >= 0; i--) {
     if (safeElo >= RANK_TIERS[i].minElo) {
@@ -34,10 +156,19 @@ export function getRankTier(elo: number): PlayerRankProgress {
     }
   }
   if (tier.nextElo === null) {
-    return { ...tier, elo: safeElo, progressPct: 100, pointsToNext: 0 };
+    return { tier, progressPct: 100, eloToNext: null };
   }
   const span = Math.max(1, tier.nextElo - tier.minElo);
-  const progressPct = Math.min(100, Math.max(0, Math.round(((safeElo - tier.minElo) / span) * 100)));
-  const pointsToNext = Math.max(0, tier.nextElo - safeElo);
-  return { ...tier, elo: safeElo, progressPct, pointsToNext };
+  const progressPct = Math.max(0, Math.min(100, Math.round(((safeElo - tier.minElo) / span) * 100)));
+  const eloToNext = Math.max(0, tier.nextElo - safeElo);
+  return { tier, progressPct, eloToNext };
+}
+
+export function detectRankChange(oldElo: number, newElo: number): RankChangeResult {
+  const oldTier = getRankTier(oldElo).tier;
+  const newTier = getRankTier(newElo).tier;
+  let direction: RankChangeResult['direction'] = 'same';
+  if (newTier.index > oldTier.index) direction = 'promoted';
+  else if (newTier.index < oldTier.index) direction = 'demoted';
+  return { oldTier, newTier, direction };
 }

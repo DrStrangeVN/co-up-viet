@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   CO_UP_PUZZLES,
+  GAME_MODE_LABELS,
   PUZZLE_CATEGORIES,
   PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
   sideName,
+  type GameMode,
   type LeaderboardEntry,
   type PlayerProfile,
   type PuzzleCategory,
@@ -19,9 +21,12 @@ interface TournamentViewProps {
   profile: PlayerProfile;
   tournaments: TournamentInfo[];
   leaderboard: LeaderboardEntry[];
+  leaderboardMode: GameMode;
   recentMatches: Array<{
     id: string;
     roomCode: string;
+    gameMode?: GameMode;
+    matchType?: string;
     redName: string;
     blackName: string;
     winner: Side | null;
@@ -31,6 +36,7 @@ interface TournamentViewProps {
   }>;
   solvedPuzzles: string[];
   serverStatus: 'unknown' | 'online' | 'offline';
+  onChangeLeaderboardMode: (mode: GameMode) => void;
   onRefresh: () => void;
   onJoinTournament: (id: string) => void;
   onPlayTournament: (id: string) => void;
@@ -41,9 +47,11 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   profile,
   tournaments,
   leaderboard,
+  leaderboardMode,
   recentMatches,
   solvedPuzzles,
   serverStatus,
+  onChangeLeaderboardMode,
   onRefresh,
   onJoinTournament,
   onPlayTournament,
@@ -132,13 +140,20 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
             </div>
           ) : (
             <div className="tour-grid">
-              {tournaments.map((t) => (
+              {tournaments.map((t) => {
+                const gm = t.gameMode ?? 'co_up';
+                return (
                 <article key={t.id} className="glass-bento tour-card">
                   <div className="tour-top">
-                    <span className="glass-dot-tag">
-                      <span className="dot" style={{ background: 'var(--green)' }} />
-                      {t.format}
-                    </span>
+                    <div className="btn-row" style={{ gap: 6 }}>
+                      <span className="glass-dot-tag">
+                        <span className="dot" style={{ background: 'var(--green)' }} />
+                        {t.format}
+                      </span>
+                      <span className="glass-dot-tag compact">
+                        {GAME_MODE_LABELS[gm]} · Tính Elo
+                      </span>
+                    </div>
                     <div className="prize-box">
                       <span className="glass-dot-tag">
                         <span className="dot" style={{ background: 'var(--amber)' }} />
@@ -226,7 +241,8 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                     </div>
                   )}
                 </article>
-              ))}
+              );
+              })}
             </div>
           )}
         </div>
@@ -234,12 +250,29 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
 
       {subTab === 'leaderboard' && (
         <div className="stack-gap">
+          <div className="seg-bar">
+            <button
+              type="button"
+              className={`seg-btn${leaderboardMode === 'co_up' ? ' active' : ''}`}
+              onClick={() => onChangeLeaderboardMode('co_up')}
+            >
+              BXH Cờ Úp
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${leaderboardMode === 'co_tuong' ? ' active' : ''}`}
+              onClick={() => onChangeLeaderboardMode('co_tuong')}
+            >
+              BXH Cờ Tướng
+            </button>
+          </div>
+
           {!hasRealGames && leaderboard.length > 0 && (
             <div className="glass-bento strip-row">
               <div className="strip-item">
                 <span className="dot" style={{ background: 'var(--amber)' }} />
                 <span>
-                  Dữ liệu khởi tạo phòng thử — các kỳ thủ chưa phát sinh trận xếp hạng chính thức.
+                  {GAME_MODE_LABELS[leaderboardMode]} chưa có trận Ranked chính thức nào được ghi nhận.
                 </span>
               </div>
             </div>
@@ -251,7 +284,11 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                 <div key={entry.id} className="glass-bento kpi-card">
                   <div className="kpi-head">
                     <span>Hạng {idx + 1}</span>
-                    <RankBadge elo={entry.elo} compact />
+                    <RankBadge
+                      elo={entry.elo}
+                      compact
+                      championLabel={entry.activeChampionLabel}
+                    />
                   </div>
                   <strong className="kpi-val">{entry.elo} Elo</strong>
                   <div className="kpi-foot">
@@ -268,7 +305,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           <div className="bento-main">
             <section className="glass-bento card-pad">
               <div className="section-head">
-                <h3>Bảng Xếp Hạng</h3>
+                <h3>Bảng Xếp Hạng · {GAME_MODE_LABELS[leaderboardMode]}</h3>
                 <button type="button" className="glass-btn slim" onClick={onRefresh}>
                   Làm mới
                 </button>
@@ -283,7 +320,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                     <tr>
                       <th>#</th>
                       <th>Kỳ thủ</th>
-                      <th>Quân hàm</th>
+                      <th>Xưng danh</th>
                       <th>T/H/B</th>
                     </tr>
                   </thead>
@@ -293,7 +330,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                         <td>{idx + 1}</td>
                         <td>{e.name}</td>
                         <td>
-                          <RankBadge elo={e.elo} />
+                          <RankBadge elo={e.elo} championLabel={e.activeChampionLabel} />
                         </td>
                         <td>
                           {e.wins}/{e.draws}/{e.losses}

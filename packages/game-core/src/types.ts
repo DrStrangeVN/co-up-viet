@@ -10,6 +10,32 @@ export type PieceType = 'G' | 'A' | 'E' | 'H' | 'R' | 'C' | 'P';
 
 export type RevealMode = 'flip' | 'capturer' | 'hide';
 
+export type GameMode = 'co_up' | 'co_tuong';
+
+export type MatchType = 'ranked' | 'casual' | 'swiss';
+
+export type RankTierId =
+  | 'tan-binh'
+  | 'ky-dong'
+  | 'ky-si'
+  | 'ky-thu'
+  | 'kien-tuong'
+  | 'dai-kien-tuong'
+  | 'cao-thu'
+  | 'dai-su'
+  | 'ky-thanh';
+
+export type RankEmblemMaterial =
+  | 'wood-bronze'
+  | 'bronze'
+  | 'silver'
+  | 'gold'
+  | 'platinum'
+  | 'diamond'
+  | 'crimson-diamond'
+  | 'gold-crown'
+  | 'dragon-crown';
+
 export type TimeControlId = 'blitz5' | 'rapid10' | 'classic15' | 'unlimited';
 
 export type BotLevel = 'easy' | 'medium' | 'hard' | 'master' | 'grandmaster' | 'legend';
@@ -64,6 +90,7 @@ export interface GameState {
   pieces: Piece[];
   turn: Side;
   revealMode: RevealMode;
+  gameMode?: GameMode;
   over: boolean;
   winner: Side | null;
   winReason: string;
@@ -82,6 +109,45 @@ export interface SanitizedGameState extends GameState {
   viewer: ViewerRole;
 }
 
+export interface ModeRatingStats {
+  elo: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  rankedGames: number;
+  placementRemaining: number;
+}
+
+export interface SeasonChampionInfo {
+  seasonNumber: number;
+  label: string;
+  gameMode: GameMode;
+  awardedAt: number;
+  peakElo: number;
+}
+
+export interface SideEloSummary {
+  playerId: string;
+  oldElo: number;
+  newElo: number;
+  delta: number;
+  kFactor: 40 | 32 | 24 | 16;
+  oldTierId: RankTierId;
+  oldTierName: string;
+  newTierId: RankTierId;
+  newTierName: string;
+  rankDirection: 'promoted' | 'demoted' | 'same';
+}
+
+export interface MatchEloSummary {
+  rated: boolean;
+  reason: string;
+  gameMode: GameMode;
+  matchType: MatchType;
+  red?: SideEloSummary;
+  black?: SideEloSummary;
+}
+
 export interface PlayerProfile {
   id: string;
   name: string;
@@ -90,6 +156,10 @@ export interface PlayerProfile {
   wins: number;
   losses: number;
   draws: number;
+  ratings?: Record<GameMode, ModeRatingStats>;
+  normalGamesPlayed?: number;
+  rankedUnlocked?: boolean;
+  championTitles?: SeasonChampionInfo[];
 }
 
 export interface LeaderboardEntry {
@@ -100,6 +170,9 @@ export interface LeaderboardEntry {
   wins: number;
   losses: number;
   draws: number;
+  gameMode?: GameMode;
+  rankedGames?: number;
+  activeChampionLabel?: string | null;
   updatedAt: number;
 }
 
@@ -107,6 +180,8 @@ export interface PublicRoomSummary {
   code: string;
   hostName: string;
   hostElo: number;
+  gameMode?: GameMode;
+  matchType?: MatchType;
   timeControl: TimeControlId;
   revealMode: RevealMode;
   isPublic: boolean;
@@ -133,6 +208,7 @@ export interface TournamentInfo {
   name: string;
   subtitle: string;
   format: string;
+  gameMode?: GameMode;
   timeControl: TimeControlId;
   revealMode: RevealMode;
   prizeCoins: number;
@@ -156,6 +232,8 @@ export interface RoomSeatInfo {
 export interface RoomSnapshotPayload {
   code: string;
   tournamentId?: string;
+  gameMode?: GameMode;
+  matchType?: MatchType;
   status: 'waiting' | 'playing' | 'finished';
   timeControl: TimeControlId;
   revealMode: RevealMode;
@@ -169,6 +247,7 @@ export interface RoomSnapshotPayload {
   drawOfferBy: Side | null;
   rematchVotes: { red: boolean; black: boolean };
   game: SanitizedGameState;
+  eloSummary?: MatchEloSummary | null;
   chat: ChatMessage[];
 }
 
@@ -181,11 +260,19 @@ export interface ChatMessage {
 }
 
 export type ClientMessage =
-  | { type: 'join'; playerId: string; name: string; elo: number; avatarColor: string; preferSide?: Side | 'spectator' }
+  | {
+      type: 'join';
+      playerId: string;
+      name: string;
+      elo: number;
+      avatarColor: string;
+      preferSide?: Side | 'spectator';
+    }
   | { type: 'move'; fromR: number; fromC: number; toR: number; toC: number }
   | { type: 'offer_draw' }
   | { type: 'respond_draw'; accept: boolean }
   | { type: 'resign' }
+  | { type: 'leave_forfeit' }
   | { type: 'rematch' }
   | { type: 'chat'; text: string }
   | { type: 'ping'; ts: number };

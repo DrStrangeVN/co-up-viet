@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { CosmeticSlot, RevealMode, TimeControlId } from '@co-up/game-core';
+import type { CosmeticSlot, GameMode, MatchType, RevealMode, TimeControlId } from '@co-up/game-core';
 import type { Env } from './env.js';
 import { GameRoomDO } from './room-do.js';
 import { LobbyDO } from './lobby-do.js';
@@ -26,6 +26,14 @@ app.get('/api/health', (c) => {
   });
 });
 
+app.get('/api/profile/:playerId', async (c) => {
+  const playerId = c.req.param('playerId').trim();
+  if (!playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const profile = await lobby.getPlayerProfile(playerId);
+  return c.json({ profile });
+});
+
 app.post('/api/profile', async (c) => {
   const body = (await c.req.json()) as {
     id?: string;
@@ -44,17 +52,64 @@ app.post('/api/profile', async (c) => {
   return c.json({ profile });
 });
 
+app.post('/api/profile/normal-game', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    name?: string;
+    avatarColor?: string;
+  };
+  if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const profile = await lobby.recordNormalGame(body.playerId, body.name, body.avatarColor);
+  return c.json({ profile });
+});
+
 app.get('/api/leaderboard', async (c) => {
   const limit = Number.parseInt(c.req.query('limit') ?? '30', 10) || 30;
+  const modeParam = c.req.query('mode');
+  const gameMode: GameMode = modeParam === 'co_tuong' ? 'co_tuong' : 'co_up';
   const lobby = c.env.LOBBY.getByName('global-lobby');
-  const entries = await lobby.getLeaderboard(limit);
-  return c.json({ entries });
+  const entries = await lobby.getLeaderboard(limit, gameMode);
+  return c.json({ entries, gameMode });
+});
+
+app.get('/api/seasons/champions', async (c) => {
+  const modeParam = c.req.query('mode');
+  const gameMode: GameMode | undefined =
+    modeParam === 'co_tuong' || modeParam === 'co_up' ? modeParam : undefined;
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const champions = await lobby.listSeasonChampions(gameMode);
+  return c.json({ champions });
+});
+
+app.post('/api/seasons/award', async (c) => {
+  const body = (await c.req.json()) as {
+    seasonNumber?: number;
+    gameMode?: GameMode;
+    playerId?: string;
+  };
+  const seasonNumber = body.seasonNumber ?? 1;
+  const gameMode: GameMode = body.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const champion = await lobby.awardSeasonChampion({
+      seasonNumber,
+      gameMode,
+      playerId: body.playerId,
+    });
+    return c.json({ champion });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lỗi trao danh hiệu' }, 400);
+  }
 });
 
 app.get('/api/matches', async (c) => {
   const limit = Number.parseInt(c.req.query('limit') ?? '20', 10) || 20;
+  const modeParam = c.req.query('mode');
+  const gameMode: GameMode | undefined =
+    modeParam === 'co_tuong' || modeParam === 'co_up' ? modeParam : undefined;
   const lobby = c.env.LOBBY.getByName('global-lobby');
-  const matches = await lobby.getRecentMatches(limit);
+  const matches = await lobby.getRecentMatches(limit, gameMode);
   return c.json({ matches });
 });
 
@@ -81,6 +136,8 @@ app.post('/api/rooms', async (c) => {
   const body = (await c.req.json()) as {
     hostName?: string;
     hostElo?: number;
+    gameMode?: GameMode;
+    matchType?: MatchType;
     timeControl?: TimeControlId;
     revealMode?: RevealMode;
     isPublic?: boolean;
@@ -88,8 +145,10 @@ app.post('/api/rooms', async (c) => {
 
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const code = await lobby.generateRoomCode();
+  const gameMode: GameMode = body.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+  const matchType: MatchType = body.matchType === 'ranked' ? 'ranked' : 'casual';
   const timeControl: TimeControlId = body.timeControl ?? 'rapid10';
-  const revealMode: RevealMode = body.revealMode ?? 'flip';
+  const revealMode: RevealMode = gameMode === 'co_tuong' ? 'flip' : (body.revealMode ?? 'flip');
   const isPublic = body.isPublic ?? true;
   const hostName = (body.hostName ?? 'Kỳ Thủ').trim().slice(0, 28) || 'Kỳ Thủ';
   const hostElo = body.hostElo ?? 1200;
@@ -99,6 +158,8 @@ app.post('/api/rooms', async (c) => {
     code,
     hostName,
     hostElo,
+    gameMode,
+    matchType,
     timeControl,
     revealMode,
     isPublic,
@@ -108,6 +169,8 @@ app.post('/api/rooms', async (c) => {
     code,
     hostName,
     hostElo,
+    gameMode,
+    matchType,
     timeControl,
     revealMode,
     isPublic,
@@ -116,7 +179,7 @@ app.post('/api/rooms', async (c) => {
     spectatorsCount: 0,
   });
 
-  return c.json({ code, timeControl, revealMode, isPublic });
+  return c.json({ code, gameMode, matchType, timeControl, revealMode, isPublic });
 });
 
 app.post('/api/matchmake', async (c) => {
@@ -125,6 +188,7 @@ app.post('/api/matchmake', async (c) => {
     name?: string;
     elo?: number;
     avatarColor?: string;
+    gameMode?: GameMode;
     timeControl?: TimeControlId;
     revealMode?: RevealMode;
   };
@@ -137,10 +201,22 @@ app.post('/api/matchmake', async (c) => {
     name: body.name,
     elo: body.elo ?? 1200,
     avatarColor: body.avatarColor ?? '#b33724',
+    gameMode: body.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up',
     timeControl: body.timeControl ?? 'rapid10',
     revealMode: body.revealMode ?? 'flip',
   });
+  if (result.status === 'locked') {
+    return c.json(result, 403);
+  }
   return c.json(result);
+});
+
+app.post('/api/matchmake/cancel', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string };
+  if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  await lobby.cancelMatchmake(body.playerId);
+  return c.json({ ok: true });
 });
 
 /* ================= Wallet & Rewards Vault ================= */

@@ -5,18 +5,36 @@ import { MascotEmblem } from './Icons.js';
 interface RankBadgeProps {
   elo: number;
   compact?: boolean;
+  championLabel?: string | null;
 }
 
-export const RankBadge: React.FC<RankBadgeProps> = ({ elo, compact = false }) => {
-  const rank = getRankTier(elo);
+export const RankBadge: React.FC<RankBadgeProps> = ({
+  elo,
+  compact = false,
+  championLabel = null,
+}) => {
+  const { tier } = getRankTier(elo);
   return (
-    <span
-      className={`glass-dot-tag${compact ? ' compact' : ''}`}
-      title={`${rank.name} (${elo} Elo)`}
-    >
-      <span className="dot" style={{ background: rank.color }} />
-      <span>{rank.name}</span>
-      {!compact && <span className="tag-elo">{elo}</span>}
+    <span className="rank-badge-group">
+      <span
+        className={`glass-dot-tag rank-mat-${tier.material}${compact ? ' compact' : ''}`}
+        title={`${tier.name} · ${tier.emblemLabel} (${elo} Elo) — ${tier.meaning}`}
+      >
+        <span className="rank-emblem-char" style={{ color: tier.color }} aria-hidden="true">
+          {tier.badge}
+        </span>
+        <span>{tier.name}</span>
+        {!compact && <span className="tag-elo">{elo}</span>}
+      </span>
+      {championLabel && (
+        <span
+          className={`glass-dot-tag champion-crown-tag${compact ? ' compact' : ''}`}
+          title={`Danh hiệu mùa giải: ${championLabel}`}
+        >
+          <span aria-hidden="true">♛</span>
+          <span>{championLabel}</span>
+        </span>
+      )}
     </span>
   );
 };

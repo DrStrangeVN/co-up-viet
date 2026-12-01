@@ -8,7 +8,10 @@ import {
   sideName,
   type ChatMessage,
   type ClientMessage,
+  type GameMode,
   type GameState,
+  type MatchEloSummary,
+  type MatchType,
   type RevealMode,
   type RoomSeatInfo,
   type RoomSnapshotPayload,
@@ -23,6 +26,8 @@ interface PersistedRoomState {
   code: string;
   hostName: string;
   hostElo: number;
+  gameMode?: GameMode;
+  matchType?: MatchType;
   timeControl: TimeControlId;
   revealMode: RevealMode;
   isPublic: boolean;
@@ -36,6 +41,7 @@ interface PersistedRoomState {
   drawOfferBy: Side | null;
   rematchVotes: { red: boolean; black: boolean };
   resultRecorded: boolean;
+  eloSummary?: MatchEloSummary | null;
   game: GameState;
   chat: ChatMessage[];
 }
@@ -69,6 +75,15 @@ export class GameRoomDO extends DurableObject<Env> {
     });
   }
 
+  private normalizeMode(): GameMode {
+    return this.room?.gameMode ?? 'co_up';
+  }
+
+  private normalizeMatchType(): MatchType {
+    if (this.room?.matchType) return this.room.matchType;
+    return this.room?.tournamentId ? 'swiss' : 'casual';
+  }
+
   private saveRoom(): void {
     if (!this.room) return;
     this.ctx.storage.sql.exec(
@@ -82,18 +97,25 @@ export class GameRoomDO extends DurableObject<Env> {
     code: string;
     hostName: string;
     hostElo: number;
+    gameMode?: GameMode;
+    matchType?: MatchType;
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
     tournamentId?: string;
   }): PersistedRoomState {
     const tc = TIME_CONTROLS[opts.timeControl] ?? TIME_CONTROLS.rapid10;
+    const gameMode: GameMode = opts.gameMode ?? 'co_up';
+    const revealMode: RevealMode = gameMode === 'co_tuong' ? 'flip' : opts.revealMode;
+    const matchType: MatchType = opts.matchType ?? (opts.tournamentId ? 'swiss' : 'casual');
     return {
       code: opts.code,
       hostName: opts.hostName,
       hostElo: opts.hostElo,
+      gameMode,
+      matchType,
       timeControl: opts.timeControl,
-      revealMode: opts.revealMode,
+      revealMode,
       isPublic: opts.isPublic,
       tournamentId: opts.tournamentId,
       status: 'waiting',
@@ -105,7 +127,8 @@ export class GameRoomDO extends DurableObject<Env> {
       drawOfferBy: null,
       rematchVotes: { red: false, black: false },
       resultRecorded: false,
-      game: createInitialGameState(opts.revealMode),
+      eloSummary: null,
+      game: createInitialGameState(revealMode, undefined, 'red', gameMode),
       chat: [],
     };
   }
@@ -114,6 +137,8 @@ export class GameRoomDO extends DurableObject<Env> {
     code: string;
     hostName: string;
     hostElo: number;
+    gameMode?: GameMode;
+    matchType?: MatchType;
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
@@ -128,6 +153,8 @@ export class GameRoomDO extends DurableObject<Env> {
   async getSummary(): Promise<{
     code: string;
     status: string;
+    gameMode: GameMode;
+    matchType: MatchType;
     timeControl: TimeControlId;
     revealMode: RevealMode;
     playersCount: number;
@@ -136,6 +163,8 @@ export class GameRoomDO extends DurableObject<Env> {
     return {
       code: this.room.code,
       status: this.room.status,
+      gameMode: this.normalizeMode(),
+      matchType: this.normalizeMatchType(),
       timeControl: this.room.timeControl,
       revealMode: this.room.revealMode,
       playersCount: (this.room.red ? 1 : 0) + (this.room.black ? 1 : 0),
@@ -158,6 +187,8 @@ export class GameRoomDO extends DurableObject<Env> {
       code: this.room.code,
       hostName: this.room.red?.name ?? this.room.hostName,
       hostElo: this.room.red?.elo ?? this.room.hostElo,
+      gameMode: this.normalizeMode(),
+      matchType: this.normalizeMatchType(),
       timeControl: this.room.timeControl,
       revealMode: this.room.revealMode,
       isPublic: this.room.isPublic,
@@ -237,6 +268,8 @@ export class GameRoomDO extends DurableObject<Env> {
         matchId: `${this.room.code}-${Date.now()}`,
         roomCode: this.room.code,
         tournamentId: this.room.tournamentId,
+        gameMode: this.normalizeMode(),
+        matchType: this.normalizeMatchType(),
         redId: this.room.red.playerId,
         redName: this.room.red.name,
         blackId: this.room.black.playerId,
@@ -249,6 +282,7 @@ export class GameRoomDO extends DurableObject<Env> {
       });
       this.room.red.elo = eloRes.redElo;
       this.room.black.elo = eloRes.blackElo;
+      this.room.eloSummary = eloRes.eloSummary;
       this.saveRoom();
     }
   }
@@ -258,6 +292,8 @@ export class GameRoomDO extends DurableObject<Env> {
     return {
       code: r.code,
       tournamentId: r.tournamentId,
+      gameMode: this.normalizeMode(),
+      matchType: this.normalizeMatchType(),
       status: r.status,
       timeControl: r.timeControl,
       revealMode: r.revealMode,
@@ -271,6 +307,7 @@ export class GameRoomDO extends DurableObject<Env> {
       drawOfferBy: r.drawOfferBy,
       rematchVotes: r.rematchVotes,
       game: sanitizeStateForViewer(r.game, seat),
+      eloSummary: r.eloSummary ?? null,
       chat: r.chat.slice(-40),
     };
   }
@@ -349,6 +386,13 @@ export class GameRoomDO extends DurableObject<Env> {
 
     if (msg.type === 'join') {
       const safeName = msg.name.trim().slice(0, 28) || 'Kỳ Thủ';
+      const lobby = this.env.LOBBY.getByName('global-lobby');
+      const seatRating = await lobby.getPlayerModeSeatRating(
+        msg.playerId,
+        this.normalizeMode(),
+        safeName,
+        msg.avatarColor || '#b33724',
+      );
       let seat: ViewerRole = 'spectator';
 
       if (this.room.red?.playerId === msg.playerId) {
@@ -356,18 +400,20 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.red.connected = true;
         this.room.red.disconnectDeadline = null;
         this.room.red.name = safeName;
+        this.room.red.elo = seatRating.elo;
       } else if (this.room.black?.playerId === msg.playerId) {
         seat = 'black';
         this.room.black.connected = true;
         this.room.black.disconnectDeadline = null;
         this.room.black.name = safeName;
+        this.room.black.elo = seatRating.elo;
       } else if (msg.preferSide !== 'spectator') {
         if (!this.room.red && (msg.preferSide === 'red' || !msg.preferSide)) {
           seat = 'red';
           this.room.red = {
             playerId: msg.playerId,
             name: safeName,
-            elo: msg.elo || 1200,
+            elo: seatRating.elo,
             avatarColor: msg.avatarColor || '#b33724',
             connected: true,
             disconnectDeadline: null,
@@ -377,7 +423,7 @@ export class GameRoomDO extends DurableObject<Env> {
           this.room.black = {
             playerId: msg.playerId,
             name: safeName,
-            elo: msg.elo || 1200,
+            elo: seatRating.elo,
             avatarColor: msg.avatarColor || '#37332e',
             connected: true,
             disconnectDeadline: null,
@@ -514,12 +560,15 @@ export class GameRoomDO extends DurableObject<Env> {
       return;
     }
 
-    if (msg.type === 'resign') {
+    if (msg.type === 'resign' || msg.type === 'leave_forfeit') {
       if (this.room.status !== 'playing' || this.room.game.over) return;
       const winner = otherSide(seat);
       this.room.game.over = true;
       this.room.game.winner = winner;
-      this.room.game.winReason = `${sideName(seat)} xin thua — ${sideName(winner)} thắng.`;
+      this.room.game.winReason =
+        msg.type === 'leave_forfeit'
+          ? `${sideName(seat)} rời bàn giữa ván — xử thua và ${this.normalizeMatchType() === 'casual' ? 'kết thúc ván' : 'trừ Elo'}.`
+          : `${sideName(seat)} xin thua — ${sideName(winner)} thắng.`;
       await this.finalizeIfGameOver();
       this.saveRoom();
       await this.scheduleNextAlarm();
@@ -548,6 +597,7 @@ export class GameRoomDO extends DurableObject<Env> {
           clientWs.serializeAttachment(clientAtt);
         }
 
+        const gm = this.normalizeMode();
         this.room.status = 'playing';
         this.room.redTimeMs = tc.initialMs;
         this.room.blackTimeMs = tc.initialMs;
@@ -555,7 +605,8 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.drawOfferBy = null;
         this.room.rematchVotes = { red: false, black: false };
         this.room.resultRecorded = false;
-        this.room.game = createInitialGameState(this.room.revealMode);
+        this.room.eloSummary = null;
+        this.room.game = createInitialGameState(this.room.revealMode, undefined, 'red', gm);
         await this.scheduleNextAlarm();
         await this.syncLobby();
       }

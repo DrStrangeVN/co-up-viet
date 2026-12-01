@@ -1,14 +1,29 @@
 import type {
   ChestReward,
   CosmeticSlot,
+  GameMode,
   LeaderboardEntry,
+  MatchType,
   PlayerProfile,
   PublicRoomSummary,
   RevealMode,
+  SeasonChampionInfo,
   TimeControlId,
   TournamentInfo,
   WalletState,
 } from '@co-up/game-core';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, data?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
 
 const STORAGE_SERVER_KEY = 'coup_server_url_v1';
 
@@ -54,9 +69,14 @@ async function req<T>(baseUrl: string, path: string, init?: RequestInit): Promis
       ...(init?.headers || {}),
     },
   });
-  const data = (await res.json()) as T & { error?: string };
+  const data = (await res.json()) as T & { error?: string; code?: string };
   if (!res.ok) {
-    throw new Error(data.error || `Lỗi máy chủ (${res.status})`);
+    throw new ApiError(
+      data.error || `Lỗi máy chủ (${res.status})`,
+      res.status,
+      data.code,
+      data as Record<string, unknown>,
+    );
   }
   return data;
 }
@@ -65,20 +85,47 @@ export const apiClient = {
   health(baseUrl: string) {
     return req<{ ok: boolean; service: string; timestamp: number }>(baseUrl, '/api/health');
   },
+  getProfile(baseUrl: string, playerId: string) {
+    return req<{ profile: PlayerProfile }>(
+      baseUrl,
+      `/api/profile/${encodeURIComponent(playerId)}`,
+    );
+  },
   upsertProfile(baseUrl: string, input: { id: string; name: string; avatarColor?: string }) {
     return req<{ profile: PlayerProfile }>(baseUrl, '/api/profile', {
       method: 'POST',
       body: JSON.stringify(input),
     });
   },
-  getLeaderboard(baseUrl: string) {
-    return req<{ entries: LeaderboardEntry[] }>(baseUrl, '/api/leaderboard');
+  recordNormalGame(
+    baseUrl: string,
+    input: { playerId: string; name?: string; avatarColor?: string },
+  ) {
+    return req<{ profile: PlayerProfile }>(baseUrl, '/api/profile/normal-game', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
-  getMatches(baseUrl: string) {
+  getLeaderboard(baseUrl: string, gameMode: GameMode = 'co_up') {
+    return req<{ entries: LeaderboardEntry[]; gameMode: GameMode }>(
+      baseUrl,
+      `/api/leaderboard?mode=${encodeURIComponent(gameMode)}`,
+    );
+  },
+  getSeasonChampions(baseUrl: string, gameMode?: GameMode) {
+    const q = gameMode ? `?mode=${encodeURIComponent(gameMode)}` : '';
+    return req<{
+      champions: Array<SeasonChampionInfo & { playerId: string; playerName: string }>;
+    }>(baseUrl, `/api/seasons/champions${q}`);
+  },
+  getMatches(baseUrl: string, gameMode?: GameMode) {
+    const q = gameMode ? `?mode=${encodeURIComponent(gameMode)}` : '';
     return req<{
       matches: Array<{
         id: string;
         roomCode: string;
+        gameMode?: GameMode;
+        matchType?: MatchType;
         redName: string;
         blackName: string;
         winner: 'red' | 'black' | null;
@@ -88,7 +135,7 @@ export const apiClient = {
         revealMode: string;
         playedAt: number;
       }>;
-    }>(baseUrl, '/api/matches');
+    }>(baseUrl, `/api/matches${q}`);
   },
   listRooms(baseUrl: string) {
     return req<{ rooms: PublicRoomSummary[] }>(baseUrl, '/api/rooms');
@@ -101,19 +148,23 @@ export const apiClient = {
     input: {
       hostName: string;
       hostElo: number;
+      gameMode?: GameMode;
+      matchType?: MatchType;
       timeControl: TimeControlId;
       revealMode: RevealMode;
       isPublic: boolean;
     },
   ) {
-    return req<{ code: string; timeControl: TimeControlId; revealMode: RevealMode }>(
-      baseUrl,
-      '/api/rooms',
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
-    );
+    return req<{
+      code: string;
+      gameMode: GameMode;
+      matchType: MatchType;
+      timeControl: TimeControlId;
+      revealMode: RevealMode;
+    }>(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
   matchmake(
     baseUrl: string,
@@ -122,18 +173,30 @@ export const apiClient = {
       name: string;
       elo: number;
       avatarColor: string;
+      gameMode?: GameMode;
       timeControl: TimeControlId;
       revealMode: RevealMode;
     },
   ) {
-    return req<{ status: 'matched'; roomCode: string } | { status: 'queued'; queuePosition: number }>(
-      baseUrl,
-      '/api/matchmake',
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
-    );
+    return req<
+      | { status: 'matched'; roomCode: string; gameMode: GameMode }
+      | {
+          status: 'queued';
+          queuePosition: number;
+          waitedMs: number;
+          searchRange: number;
+          botSuggestAfterMs: number;
+        }
+    >(baseUrl, '/api/matchmake', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  cancelMatchmake(baseUrl: string, playerId: string) {
+    return req<{ ok: boolean }>(baseUrl, '/api/matchmake/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ playerId }),
+    });
   },
 
   getWallet(baseUrl: string, playerId: string) {

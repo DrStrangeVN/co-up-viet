@@ -13,17 +13,19 @@ import {
 } from '../src/index.js';
 
 describe('Vietnamese Rank Tiers', () => {
-  it('maps Elo ratings across all 7 Vietnamese tiers with bounded progress', () => {
-    expect(RANK_TIERS).toHaveLength(7);
-    expect(getRankTier(950).id).toBe('tap-su');
-    expect(getRankTier(1200).id).toBe('ky-si');
-    expect(getRankTier(1200).progressPct).toBe(50);
-    expect(getRankTier(1400).id).toBe('ky-thu');
-    expect(getRankTier(1650).id).toBe('ky-su');
-    expect(getRankTier(1850).id).toBe('dai-su');
-    expect(getRankTier(2000).id).toBe('ky-vuong');
-    expect(getRankTier(2300).id).toBe('ky-thanh');
-    expect(getRankTier(2300).progressPct).toBe(100);
+  it('maps Elo ratings across all 9 Vietnamese tiers with bounded progress', () => {
+    expect(RANK_TIERS).toHaveLength(9);
+    expect(getRankTier(950).tier.id).toBe('tan-binh');
+    expect(getRankTier(1050).tier.id).toBe('ky-dong');
+    expect(getRankTier(1200).tier.id).toBe('ky-si');
+    expect(getRankTier(1300).progressPct).toBe(50);
+    expect(getRankTier(1400).tier.id).toBe('ky-thu');
+    expect(getRankTier(1650).tier.id).toBe('kien-tuong');
+    expect(getRankTier(1850).tier.id).toBe('dai-kien-tuong');
+    expect(getRankTier(2050).tier.id).toBe('cao-thu');
+    expect(getRankTier(2250).tier.id).toBe('dai-su');
+    expect(getRankTier(2450).tier.id).toBe('ky-thanh');
+    expect(getRankTier(2450).progressPct).toBe(100);
   });
 });
 

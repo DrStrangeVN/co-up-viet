@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { SHOP_CATALOG, getRankTier, type PlayerProfile, type WalletState } from '@co-up/game-core';
+import {
+  NORMAL_GAMES_FOR_RANKED,
+  RANK_TIERS,
+  SHOP_CATALOG,
+  getEloKFactor,
+  getRankTier,
+  isRankedUnlocked,
+  type PlayerProfile,
+  type WalletState,
+} from '@co-up/game-core';
 import { AvatarWithFrame, RankBadge } from './RankBadge.js';
 
 interface ProfileViewProps {
@@ -66,9 +75,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [serverChecking, setServerChecking] = useState(false);
   const [serverMsg, setServerMsg] = useState<string | null>(null);
 
-  const rank = getRankTier(profile.elo);
-  const totalGames = profile.wins + profile.draws + profile.losses;
-  const winRate = totalGames > 0 ? Math.round((profile.wins / totalGames) * 100) : 0;
+  const coUp = profile.ratings?.co_up ?? {
+    elo: profile.elo,
+    wins: profile.wins,
+    losses: profile.losses,
+    draws: profile.draws,
+    rankedGames: profile.wins + profile.losses + profile.draws,
+    placementRemaining: Math.max(0, 10 - (profile.wins + profile.losses + profile.draws)),
+  };
+  const coTuong = profile.ratings?.co_tuong ?? {
+    elo: 1200,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    rankedGames: 0,
+    placementRemaining: 10,
+  };
+
+  const coUpRank = getRankTier(coUp.elo);
+  const coTuongRank = getRankTier(coTuong.elo);
+  const coUpK = getEloKFactor(coUp.elo, coUp.rankedGames);
+  const coTuongK = getEloKFactor(coTuong.elo, coTuong.rankedGames);
+  const coUpChamp = profile.championTitles?.find((c) => c.gameMode === 'co_up')?.label ?? null;
+  const coTuongChamp = profile.championTitles?.find((c) => c.gameMode === 'co_tuong')?.label ?? null;
+
+  const totalGames = coUp.wins + coUp.draws + coUp.losses + coTuong.wins + coTuong.draws + coTuong.losses;
+  const totalWins = coUp.wins + coTuong.wins;
+  const winRate = totalGames > 0 ? Math.round((totalWins / totalGames) * 100) : 0;
+  const normalGames = profile.normalGamesPlayed ?? 0;
+  const unlockedRanked = profile.rankedUnlocked ?? isRankedUnlocked(normalGames);
 
   const boardSkins = SHOP_CATALOG.filter((i) => i.slot === 'boardSkin');
 
@@ -85,7 +120,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div style={{ flex: 1 }}>
             <h2 style={{ margin: '0 0 4px' }}>{profile.name}</h2>
             <div className="btn-row">
-              <RankBadge elo={profile.elo} />
+              <RankBadge elo={coUp.elo} championLabel={coUpChamp} />
               <span className="glass-dot-tag">
                 <span
                   className="dot"
@@ -97,24 +132,84 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </div>
             <div className="progress-track" style={{ marginTop: 8 }}>
-              <div className="progress-fill" style={{ width: `${rank.progressPct}%` }} />
+              <div className="progress-fill" style={{ width: `${coUpRank.progressPct}%` }} />
             </div>
             <span className="hint-note">
-              {rank.nextElo
-                ? `Còn ${rank.pointsToNext} Elo để lên hạng tiếp theo`
-                : 'Đã đạt đỉnh cao Kỳ Thánh'}
+              {coUpRank.eloToNext !== null
+                ? `Cờ Úp: còn ${coUpRank.eloToNext} Elo lên ${RANK_TIERS[coUpRank.tier.index + 1]?.name ?? 'hạng kế'}`
+                : 'Cờ Úp: Đã đạt đỉnh cao Kỳ Thánh'}
             </span>
           </div>
+        </div>
+
+        <div className="dual-mode-elo-grid">
+          <div className="mode-elo-card">
+            <div className="mode-elo-head">
+              <strong>Elo Cờ Úp</strong>
+              <span className="glass-dot-tag compact">K={coUpK}</span>
+            </div>
+            <RankBadge elo={coUp.elo} championLabel={coUpChamp} />
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${coUpRank.progressPct}%` }} />
+            </div>
+            <span className="hint-note">
+              {coUp.wins}T / {coUp.draws}H / {coUp.losses}B ·{' '}
+              {coUp.placementRemaining > 0
+                ? `Định rank còn ${coUp.placementRemaining}/10 trận (K=40)`
+                : coUpRank.eloToNext !== null
+                  ? `Còn ${coUpRank.eloToNext} Elo thăng hạng`
+                  : 'Đỉnh cao Kỳ Thánh'}
+            </span>
+          </div>
+
+          <div className="mode-elo-card">
+            <div className="mode-elo-head">
+              <strong>Elo Cờ Tướng</strong>
+              <span className="glass-dot-tag compact">K={coTuongK}</span>
+            </div>
+            <RankBadge elo={coTuong.elo} championLabel={coTuongChamp} />
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${coTuongRank.progressPct}%` }} />
+            </div>
+            <span className="hint-note">
+              {coTuong.wins}T / {coTuong.draws}H / {coTuong.losses}B ·{' '}
+              {coTuong.placementRemaining > 0
+                ? `Định rank còn ${coTuong.placementRemaining}/10 trận (K=40)`
+                : coTuongRank.eloToNext !== null
+                  ? `Còn ${coTuongRank.eloToNext} Elo thăng hạng`
+                  : 'Đỉnh cao Kỳ Thánh'}
+            </span>
+          </div>
+        </div>
+
+        <div className="glass-bento ranked-gate-box">
+          <div className="mode-elo-head">
+            <strong>Điều kiện đấu Ranked</strong>
+            <span className="glass-dot-tag compact">
+              <span
+                className="dot"
+                style={{ background: unlockedRanked ? 'var(--green)' : 'var(--amber)' }}
+              />
+              {unlockedRanked
+                ? `Đã mở khóa (${normalGames}/${NORMAL_GAMES_FOR_RANKED}+)`
+                : `${normalGames}/${NORMAL_GAMES_FOR_RANKED} ván thường`}
+            </span>
+          </div>
+          <span className="hint-note">
+            {unlockedRanked
+              ? 'Tài khoản đủ điều kiện vào hàng chờ Ranked tính Elo cho cả Cờ Úp & Cờ Tướng.'
+              : `Hoàn thành thêm ${Math.max(0, NORMAL_GAMES_FOR_RANKED - normalGames)} ván thường (Đấu Bot hoặc Phòng Tùy chọn) để mở khóa ghép cặp Ranked.`}
+          </span>
         </div>
 
         <div className="stat-grid">
           <div className="stat-box">
             <strong>{totalGames}</strong>
-            <span>Tổng ván</span>
+            <span>Ván Ranked</span>
           </div>
           <div className="stat-box">
-            <strong>{profile.wins}</strong>
-            <span>Thắng</span>
+            <strong>{totalWins}</strong>
+            <span>Tổng thắng</span>
           </div>
           <div className="stat-box">
             <strong>{winRate}%</strong>
@@ -345,6 +440,54 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {serverMsg}
             </p>
           )}
+        </div>
+      </section>
+
+      <section className="glass-bento card-pad" style={{ gridColumn: '1 / -1' }}>
+        <div className="section-head" style={{ marginBottom: 10 }}>
+          <div>
+            <h2 style={{ margin: 0 }}>Hệ Thống 9 Bậc Xưng Danh & Hệ Số K</h2>
+            <p className="hint-note" style={{ marginTop: 4 }}>
+              Điểm khởi đầu 1200 · 10 ván đầu (Định rank): K=40 · Elo &lt;1600: K=32 · 1600–1999: K=24 · ≥2000: K=16
+            </p>
+          </div>
+          {profile.championTitles && profile.championTitles.length > 0 && (
+            <div className="btn-row">
+              {profile.championTitles.map((c) => (
+                <span
+                  key={`${c.seasonNumber}-${c.gameMode}`}
+                  className="glass-dot-tag champion-crown-tag"
+                >
+                  ♛ {c.label} ({c.gameMode === 'co_tuong' ? 'Cờ Tướng' : 'Cờ Úp'})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rank-ladder-grid">
+          {RANK_TIERS.map((tier) => (
+            <div key={tier.id} className="rank-tier-row">
+              <div className="rank-tier-head">
+                <span className={`glass-dot-tag compact rank-mat-${tier.material}`}>
+                  <span className="rank-emblem-char" style={{ color: tier.color }}>
+                    {tier.badge}
+                  </span>
+                  <strong>{tier.name}</strong>
+                </span>
+                <span className="hint-note">
+                  {tier.nextElo === null
+                    ? `≥ ${tier.minElo}`
+                    : tier.minElo === 0
+                      ? `< ${tier.nextElo}`
+                      : `${tier.minElo}–${tier.nextElo - 1}`}
+                </span>
+              </div>
+              <div className="hint-note" style={{ marginTop: 4 }}>
+                {tier.emblemLabel} · {tier.meaning}
+              </div>
+            </div>
+          ))}
         </div>
       </section>
     </div>

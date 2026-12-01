@@ -10,6 +10,9 @@ import {
   DAILY_STREAK_REWARDS,
   DEFAULT_EQUIPPED,
   DEFAULT_OWNED,
+  GAME_MODE_LABELS,
+  MATCHMAKE_BOT_SUGGEST_MS,
+  NORMAL_GAMES_FOR_RANKED,
   NO_CAP_LIMIT,
   PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
@@ -20,6 +23,7 @@ import {
   findShopItem,
   formatMoveForPerspective,
   inCheck,
+  isRankedUnlocked,
   legalMovesForPiece,
   previewMoveOutcomeWarning,
   rollMysteryChestReward,
@@ -28,6 +32,7 @@ import {
   type BotLevel,
   type ChestReward,
   type CosmeticSlot,
+  type GameMode,
   type GameState,
   type LeaderboardEntry,
   type MoveCandidate,
@@ -67,7 +72,7 @@ import { VaultView } from './components/VaultView.js';
 import { computeBotMoveAsync } from './ai/aiClient.js';
 import { sfx } from './audio/sfx.js';
 import { nativeShare, triggerHaptic } from './native/bridge.js';
-import { apiClient, getDefaultServerUrl, setSavedServerUrl, toWsUrl } from './net/apiClient.js';
+import { ApiError, apiClient, getDefaultServerUrl, setSavedServerUrl, toWsUrl } from './net/apiClient.js';
 
 type NavTab = 'play' | 'compete' | 'lobby' | 'vault' | 'profile';
 type PlayMode = 'bot' | 'hotseat' | 'online' | 'puzzle';
@@ -103,6 +108,7 @@ interface StoredPrefs {
   showEvalBar: boolean;
   muted: boolean;
   botLevel: BotLevel;
+  gameMode: GameMode;
   revealMode: RevealMode;
   timeControl: TimeControlId;
 }
@@ -115,6 +121,7 @@ const DEFAULT_PREFS: StoredPrefs = {
   showEvalBar: true,
   muted: false,
   botLevel: 'medium',
+  gameMode: 'co_up',
   revealMode: 'flip',
   timeControl: 'rapid10',
 };
@@ -229,6 +236,7 @@ export const App: React.FC = () => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const [navTab, setNavTab] = useState<NavTab>('play');
   const [playMode, setPlayMode] = useState<PlayMode>('bot');
+  const [gameMode, setGameMode] = useState<GameMode>(initialPrefs.gameMode ?? 'co_up');
   const [botLevel, setBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
   const [revealMode, setRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
   const [humanSide, setHumanSide] = useState<Side>('red');
@@ -247,6 +255,7 @@ export const App: React.FC = () => {
   // Modals & Setup draft state (protects live game until confirmed)
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftMode, setDraftMode] = useState<'bot' | 'hotseat' | 'puzzle'>('bot');
+  const [draftGameMode, setDraftGameMode] = useState<GameMode>(initialPrefs.gameMode ?? 'co_up');
   const [draftBotLevel, setDraftBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
   const [draftRevealMode, setDraftRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
   const [draftSide, setDraftSide] = useState<Side>('red');
@@ -255,7 +264,12 @@ export const App: React.FC = () => {
 
   // Local Game + Snapshots for Replay Scrubber
   const [localGame, setLocalGame] = useState<GameState>(() =>
-    createInitialGameState(initialPrefs.revealMode),
+    createInitialGameState(
+      initialPrefs.gameMode === 'co_tuong' ? 'flip' : initialPrefs.revealMode,
+      undefined,
+      'red',
+      initialPrefs.gameMode ?? 'co_up',
+    ),
   );
   const [undoStack, setUndoStack] = useState<GameState[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -293,7 +307,14 @@ export const App: React.FC = () => {
   const [joinCode, setJoinCode] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
-  const [matchmakeState, setMatchmakeState] = useState<'idle' | 'searching'>('idle');
+  const [matchmakeState, setMatchmakeState] = useState<'idle' | 'searching' | 'bot_prompt'>('idle');
+  const [matchmakeInfo, setMatchmakeInfo] = useState<{
+    waitedMs: number;
+    searchRange: number;
+    gameMode: GameMode;
+  } | null>(null);
+  const [rankedLockError, setRankedLockError] = useState<string | null>(null);
+  const matchmakeTimerRef = useRef<number | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshotPayload | null>(null);
   const onlineSnapshotsRef = useRef<Record<number, GameState>>({});
   const roomWsRef = useRef<WebSocket | null>(null);
@@ -302,12 +323,15 @@ export const App: React.FC = () => {
   const rewardedGameKeysRef = useRef<Set<string>>(new Set());
 
   // Compete & Puzzles
+  const [leaderboardMode, setLeaderboardMode] = useState<GameMode>('co_up');
   const [tournaments, setTournaments] = useState<TournamentInfo[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [recentMatches, setRecentMatches] = useState<
     Array<{
       id: string;
       roomCode: string;
+      gameMode?: GameMode;
+      matchType?: string;
       redName: string;
       blackName: string;
       winner: Side | null;
@@ -365,6 +389,7 @@ export const App: React.FC = () => {
         showEvalBar,
         muted,
         botLevel,
+        gameMode,
         revealMode,
         timeControl,
       };
@@ -381,6 +406,7 @@ export const App: React.FC = () => {
     showEvalBar,
     muted,
     botLevel,
+    gameMode,
     revealMode,
     timeControl,
     applyGlassTokens,
@@ -436,20 +462,24 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverUrl]);
 
-  const refreshCompeteData = useCallback(async () => {
-    try {
-      const [tourRes, lbRes, mtRes] = await Promise.all([
-        apiClient.listTournaments(serverUrl, profile.id),
-        apiClient.getLeaderboard(serverUrl),
-        apiClient.getMatches(serverUrl),
-      ]);
-      setTournaments(tourRes.tournaments);
-      setLeaderboard(lbRes.entries);
-      setRecentMatches(mtRes.matches);
-    } catch {
-      showToast('Chưa kết nối được Cloudflare để tải dữ liệu thi đấu.');
-    }
-  }, [serverUrl, profile.id, showToast]);
+  const refreshCompeteData = useCallback(
+    async (modeOverride?: GameMode) => {
+      const targetMode = modeOverride ?? leaderboardMode;
+      try {
+        const [tourRes, lbRes, mtRes] = await Promise.all([
+          apiClient.listTournaments(serverUrl, profile.id),
+          apiClient.getLeaderboard(serverUrl, targetMode),
+          apiClient.getMatches(serverUrl, targetMode),
+        ]);
+        setTournaments(tourRes.tournaments);
+        setLeaderboard(lbRes.entries);
+        setRecentMatches(mtRes.matches);
+      } catch {
+        showToast('Chưa kết nối được Cloudflare để tải dữ liệu thi đấu.');
+      }
+    },
+    [serverUrl, profile.id, leaderboardMode, showToast],
+  );
 
   const refreshLobbyRooms = useCallback(async () => {
     try {
@@ -463,7 +493,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (navTab === 'compete') void refreshCompeteData();
     if (navTab === 'lobby') void refreshLobbyRooms();
-  }, [navTab, refreshCompeteData, refreshLobbyRooms]);
+  }, [navTab, leaderboardMode, refreshCompeteData, refreshLobbyRooms]);
 
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'playing' || onlineRoom.game.over) return;
@@ -500,6 +530,15 @@ export const App: React.FC = () => {
         try {
           const res = await apiClient.rewardGame(serverUrl, profile.id, outcome, flips);
           saveWalletLocal(res.wallet);
+          if (outcome !== 'puzzle') {
+            const profRes = await apiClient.recordNormalGame(serverUrl, {
+              playerId: profile.id,
+              name: profile.name,
+              avatarColor: profile.avatarColor,
+            });
+            setProfile(profRes.profile);
+            localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
+          }
           return;
         } catch {
           // fallback local
@@ -529,7 +568,7 @@ export const App: React.FC = () => {
       };
       saveWalletLocal(next);
     },
-    [serverStatus, serverUrl, profile.id, wallet, saveWalletLocal],
+    [serverStatus, serverUrl, profile.id, profile.name, profile.avatarColor, wallet, saveWalletLocal],
   );
 
   const startNewLocalGame = useCallback(
@@ -538,12 +577,15 @@ export const App: React.FC = () => {
       nextReveal: RevealMode = revealMode,
       nextSide: Side = humanSide,
       nextBotLevel: BotLevel = botLevel,
+      nextGameMode: GameMode = gameMode,
     ) => {
+      const normalizedReveal: RevealMode = nextGameMode === 'co_tuong' ? 'flip' : nextReveal;
       setPlayMode(nextMode);
+      setGameMode(nextGameMode);
       setBotLevel(nextBotLevel);
-      setRevealMode(nextReveal);
+      setRevealMode(normalizedReveal);
       setHumanSide(nextSide);
-      setLocalGame(createInitialGameState(nextReveal));
+      setLocalGame(createInitialGameState(normalizedReveal, undefined, 'red', nextGameMode));
       setUndoStack([]);
       setSelectedId(null);
       setLegalMoves([]);
@@ -558,7 +600,7 @@ export const App: React.FC = () => {
       setFlipped(nextMode === 'bot' && nextSide === 'black');
       sfx.start();
     },
-    [playMode, revealMode, humanSide, botLevel],
+    [playMode, revealMode, humanSide, botLevel, gameMode],
   );
 
   const startPuzzle = useCallback((puz: PuzzleDef) => {
@@ -747,6 +789,33 @@ export const App: React.FC = () => {
   );
 
   const leaveOnlineRoom = () => {
+    const activeMatch =
+      onlineRoom &&
+      onlineRoom.status === 'playing' &&
+      !onlineRoom.game.over &&
+      (onlineRoom.yourSeat === 'red' || onlineRoom.yourSeat === 'black');
+    if (activeMatch) {
+      const rated = onlineRoom.matchType !== 'casual';
+      const ok = window.confirm(
+        rated
+          ? 'Ván Ranked/Swiss đang diễn ra. Rời bàn lúc này sẽ bị xử thua và trừ Elo. Bạn chắc chắn muốn rời?'
+          : 'Ván đấu đang diễn ra. Rời bàn lúc này sẽ bị xử thua ván này. Bạn chắc chắn muốn rời?',
+      );
+      if (!ok) return;
+      try {
+        roomWsRef.current?.send(JSON.stringify({ type: 'leave_forfeit' }));
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => {
+        roomWsRef.current?.close();
+        roomWsRef.current = null;
+        setOnlineRoom(null);
+        void syncWithBackend(serverUrl, profile).catch(() => {});
+        startNewLocalGame('bot');
+      }, 180);
+      return;
+    }
     roomWsRef.current?.close();
     roomWsRef.current = null;
     setOnlineRoom(null);
@@ -1017,7 +1086,7 @@ export const App: React.FC = () => {
         setLegalMoves([]);
       } else {
         setSelectedId(tapped.id);
-        setLegalMoves(legalMovesForPiece(tapped, liveGame.pieces));
+        setLegalMoves(legalMovesForPiece(tapped, liveGame.pieces, liveGame.gameMode ?? 'co_up'));
         triggerHaptic('light');
       }
     } else {
@@ -1035,7 +1104,7 @@ export const App: React.FC = () => {
       );
       if (piece) {
         setSelectedId(piece.id);
-        setLegalMoves(legalMovesForPiece(piece, liveGame.pieces));
+        setLegalMoves(legalMovesForPiece(piece, liveGame.pieces, liveGame.gameMode ?? 'co_up'));
       }
       const fc = (flipped ? 8 - pick.fromC : pick.fromC) + 1;
       const fr = (flipped ? 9 - pick.fromR : pick.fromR) + 1;
@@ -1064,53 +1133,111 @@ export const App: React.FC = () => {
     if (pick) applyHintVisual(pick);
   };
 
-  // Lobby & Tournament handlers
-  const handleQuickMatchmake = async () => {
-    setMatchmakeState('searching');
-    try {
-      const res = await apiClient.matchmake(serverUrl, {
-        playerId: profile.id,
-        name: profile.name,
-        elo: profile.elo,
-        avatarColor: profile.avatarColor,
-        timeControl,
-        revealMode,
-      });
-      if (res.status === 'matched') {
-        setMatchmakeState('idle');
-        void connectToRoom(res.roomCode);
-      } else {
-        showToast('Đang tìm đối thủ trên Cloudflare…');
-        window.setTimeout(async () => {
-          try {
-            const retry = await apiClient.matchmake(serverUrl, {
-              playerId: profile.id,
-              name: profile.name,
-              elo: profile.elo,
-              avatarColor: profile.avatarColor,
-              timeControl,
-              revealMode,
-            });
-            setMatchmakeState('idle');
-            if (retry.status === 'matched') void connectToRoom(retry.roomCode);
-          } catch {
-            setMatchmakeState('idle');
-          }
-        }, 2500);
-      }
-    } catch {
-      setMatchmakeState('idle');
-      showToast('Không kết nối được máy chủ ghép cặp.');
+  const stopMatchmakePolling = useCallback(() => {
+    if (matchmakeTimerRef.current) {
+      window.clearTimeout(matchmakeTimerRef.current);
+      matchmakeTimerRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(() => () => stopMatchmakePolling(), [stopMatchmakePolling]);
+
+  const handleCancelMatchmake = useCallback(async () => {
+    stopMatchmakePolling();
+    setMatchmakeState('idle');
+    setMatchmakeInfo(null);
+    try {
+      await apiClient.cancelMatchmake(serverUrl, profile.id);
+    } catch {
+      // ignore
+    }
+  }, [stopMatchmakePolling, serverUrl, profile.id]);
+
+  // Lobby & Tournament handlers
+  const handleQuickMatchmake = useCallback(
+    async (continueWaiting = false) => {
+      stopMatchmakePolling();
+      setRankedLockError(null);
+      setMatchmakeState('searching');
+      const modeElo = profile.ratings?.[gameMode]?.elo ?? profile.elo;
+      const effectiveReveal: RevealMode = gameMode === 'co_tuong' ? 'flip' : revealMode;
+
+      const pollOnce = async (suppressPrompt: boolean) => {
+        try {
+          const res = await apiClient.matchmake(serverUrl, {
+            playerId: profile.id,
+            name: profile.name,
+            elo: modeElo,
+            avatarColor: profile.avatarColor,
+            gameMode,
+            timeControl,
+            revealMode: effectiveReveal,
+          });
+          if (res.status === 'matched') {
+            stopMatchmakePolling();
+            setMatchmakeState('idle');
+            setMatchmakeInfo(null);
+            void connectToRoom(res.roomCode);
+            return;
+          }
+          setMatchmakeInfo({
+            waitedMs: res.waitedMs,
+            searchRange: res.searchRange,
+            gameMode,
+          });
+          if (!suppressPrompt && res.waitedMs >= (res.botSuggestAfterMs || MATCHMAKE_BOT_SUGGEST_MS)) {
+            setMatchmakeState('bot_prompt');
+            return;
+          }
+          setMatchmakeState('searching');
+          matchmakeTimerRef.current = window.setTimeout(() => {
+            void pollOnce(suppressPrompt);
+          }, 2500);
+        } catch (err) {
+          stopMatchmakePolling();
+          setMatchmakeState('idle');
+          setMatchmakeInfo(null);
+          if (err instanceof ApiError && err.code === 'RANKED_LOCKED') {
+            setRankedLockError(err.message);
+            showToast(err.message);
+            void apiClient
+              .getProfile(serverUrl, profile.id)
+              .then((pRes) => {
+                setProfile(pRes.profile);
+                localStorage.setItem(PROFILE_KEY, JSON.stringify(pRes.profile));
+              })
+              .catch(() => {});
+          } else {
+            showToast('Không kết nối được máy chủ ghép cặp.');
+          }
+        }
+      };
+
+      await pollOnce(continueWaiting);
+    },
+    [
+      stopMatchmakePolling,
+      serverUrl,
+      profile,
+      gameMode,
+      timeControl,
+      revealMode,
+      connectToRoom,
+      showToast,
+    ],
+  );
 
   const handleCreateRoom = async () => {
     try {
+      const modeElo = profile.ratings?.[gameMode]?.elo ?? profile.elo;
+      const effectiveReveal: RevealMode = gameMode === 'co_tuong' ? 'flip' : revealMode;
       const res = await apiClient.createRoom(serverUrl, {
         hostName: profile.name,
-        hostElo: profile.elo,
+        hostElo: modeElo,
+        gameMode,
+        matchType: 'casual',
         timeControl,
-        revealMode,
+        revealMode: effectiveReveal,
         isPublic: roomPublic,
       });
       void connectToRoom(res.code);
@@ -1356,6 +1483,9 @@ export const App: React.FC = () => {
   const topSide: Side = flipped ? 'red' : 'black';
   const bottomSide: Side = flipped ? 'black' : 'red';
 
+  const activeGameMode: GameMode =
+    playMode === 'online' && onlineRoom ? (onlineRoom.gameMode ?? 'co_up') : liveGame.gameMode ?? gameMode;
+
   const sideSeat = (s: Side) => {
     if (playMode === 'online' && onlineRoom) {
       const seat = s === 'red' ? onlineRoom.red : onlineRoom.black;
@@ -1367,11 +1497,12 @@ export const App: React.FC = () => {
         frame: seat?.playerId === profile.id ? wallet.equipped.avatarFrame : ('none' as const),
       };
     }
+    const modeElo = profile.ratings?.[activeGameMode]?.elo ?? profile.elo;
     if (playMode === 'bot') {
       const isHuman = s === humanSide;
       return {
-        name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]}`,
-        elo: isHuman ? profile.elo : BOT_LEVEL_ELOS[botLevel],
+        name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]} (Không tính Elo)`,
+        elo: isHuman ? modeElo : BOT_LEVEL_ELOS[botLevel],
         color: isHuman ? profile.avatarColor : '#475060',
         clock: null,
         frame: isHuman ? wallet.equipped.avatarFrame : ('none' as const),
@@ -1389,14 +1520,21 @@ export const App: React.FC = () => {
   const topInfo = sideSeat(topSide);
   const bottomInfo = sideSeat(bottomSide);
 
+  const onlineTag =
+    onlineRoom?.matchType === 'swiss'
+      ? 'Swiss · Tính Elo'
+      : onlineRoom?.matchType === 'ranked'
+        ? 'Ranked · Tính Elo'
+        : 'Tùy chọn · Không tính Elo';
+
   const modeLabel =
     playMode === 'online'
-      ? `Online · #${onlineRoom?.code ?? '---'}`
+      ? `${GAME_MODE_LABELS[activeGameMode]} · ${onlineTag} · #${onlineRoom?.code ?? '---'}`
       : playMode === 'puzzle'
         ? `Cờ thế · ${activePuzzle.title}`
         : playMode === 'hotseat'
-          ? '2 Người tại chỗ'
-          : `Đấu Bot · ${BOT_LEVEL_LABELS[botLevel]}`;
+          ? `${GAME_MODE_LABELS[activeGameMode]} · 2 Người (Không tính Elo)`
+          : `${GAME_MODE_LABELS[activeGameMode]} · Đấu Bot · ${BOT_LEVEL_LABELS[botLevel]} (Không tính Elo)`;
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
     { id: 'play', label: 'Đấu', icon: <IconBoard size={17} /> },
@@ -1438,6 +1576,7 @@ export const App: React.FC = () => {
 
   const openSetupModal = () => {
     setDraftMode(playMode === 'hotseat' ? 'hotseat' : playMode === 'puzzle' ? 'puzzle' : 'bot');
+    setDraftGameMode(gameMode);
     setDraftBotLevel(botLevel);
     setDraftRevealMode(revealMode);
     setDraftSide(humanSide);
@@ -1456,7 +1595,7 @@ export const App: React.FC = () => {
       return;
     }
     setSetupOpen(false);
-    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel, draftGameMode);
   };
 
   const rulesSection = (
@@ -1563,12 +1702,12 @@ export const App: React.FC = () => {
             />
             <div className="rail-profile-meta">
               <span className="rail-profile-name">{profile.name}</span>
-              <RankBadge elo={profile.elo} compact />
+              <RankBadge elo={profile.ratings?.[activeGameMode]?.elo ?? profile.elo} compact />
             </div>
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.2.0 · Liquid Glass
+            v2.3.0 · Liquid Glass
           </span>
         </div>
       </aside>
@@ -1752,7 +1891,7 @@ export const App: React.FC = () => {
                     </div>
                     <span className="ps-sub">
                       {sideName(topSide)} ·{' '}
-                      {inCheck(topSide, displayedGame.pieces)
+                      {inCheck(topSide, displayedGame.pieces, displayedGame.gameMode ?? 'co_up')
                         ? 'Đang bị chiếu!'
                         : botThinking &&
                             ((playMode === 'bot' && topSide !== humanSide) ||
@@ -1791,6 +1930,15 @@ export const App: React.FC = () => {
                 showEvalBar={showEvalBar && playMode !== 'online'}
                 evalData={evalData}
                 drawWarnText={pendingDrawMove?.reasonText ?? null}
+                eloSummary={playMode === 'online' ? (onlineRoom?.eloSummary ?? null) : null}
+                yourSeat={activeViewer}
+                nonRatedNotice={
+                  playMode === 'bot'
+                    ? 'Trận đấu với Bot — Không tính điểm Elo.'
+                    : playMode === 'hotseat'
+                      ? '2 Người tại chỗ — Không tính điểm Elo.'
+                      : null
+                }
                 onConfirmDrawWarn={() => {
                   if (!pendingDrawMove) return;
                   const mv = pendingDrawMove;
@@ -2115,9 +2263,11 @@ export const App: React.FC = () => {
             profile={profile}
             tournaments={tournaments}
             leaderboard={leaderboard}
+            leaderboardMode={leaderboardMode}
             recentMatches={recentMatches}
             solvedPuzzles={solvedPuzzles}
             serverStatus={serverStatus}
+            onChangeLeaderboardMode={setLeaderboardMode}
             onRefresh={() => void refreshCompeteData()}
             onJoinTournament={(id) => void handleJoinTournament(id)}
             onPlayTournament={(id) => void handlePlayTournament(id)}
@@ -2131,8 +2281,25 @@ export const App: React.FC = () => {
               <section className="glass-bento card-pad controls">
                 <h2>Ghép Trận & Tạo Phòng Online</h2>
                 <p className="hint-note">
-                  Chơi cờ úp thời gian thực qua WebSocket Durable Objects trên Cloudflare.
+                  Tự ghép nhanh tính điểm Elo Ranked riêng cho từng thể thức (tối đa ±300, chặn chênh lệch &gt;400). Phòng Tùy chọn không tính Elo.
                 </p>
+
+                <div className="seg-bar">
+                  <button
+                    type="button"
+                    className={`seg-btn${gameMode === 'co_up' ? ' active' : ''}`}
+                    onClick={() => setGameMode('co_up')}
+                  >
+                    Cờ Úp (Elo {profile.ratings?.co_up.elo ?? profile.elo})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${gameMode === 'co_tuong' ? ' active' : ''}`}
+                    onClick={() => setGameMode('co_tuong')}
+                  >
+                    Cờ Tướng (Elo {profile.ratings?.co_tuong.elo ?? 1200})
+                  </button>
+                </div>
 
                 <label className="field-label">
                   Đồng hồ:
@@ -2149,18 +2316,24 @@ export const App: React.FC = () => {
                   </select>
                 </label>
 
-                <label className="field-label">
-                  Luật ăn quân úp:
-                  <select
-                    className="glass-input input-box"
-                    value={revealMode}
-                    onChange={(e) => setRevealMode(e.target.value as RevealMode)}
-                  >
-                    <option value="flip">Lật quân ăn (Mặc định)</option>
-                    <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
-                    <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
-                  </select>
-                </label>
+                {gameMode === 'co_up' ? (
+                  <label className="field-label">
+                    Luật ăn quân úp:
+                    <select
+                      className="glass-input input-box"
+                      value={revealMode}
+                      onChange={(e) => setRevealMode(e.target.value as RevealMode)}
+                    >
+                      <option value="flip">Lật quân ăn (Mặc định)</option>
+                      <option value="hide">Không lật quân ăn (Giấu đến hết ván)</option>
+                      <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
+                    </select>
+                  </label>
+                ) : (
+                  <p className="hint-note">
+                    Cờ Tướng truyền thống: toàn bộ 32 quân lật ngửa từ đầu, Sĩ giữ cung, Tượng không qua sông.
+                  </p>
+                )}
 
                 <label className="check-row">
                   <input
@@ -2171,21 +2344,89 @@ export const App: React.FC = () => {
                   Hiện phòng công khai ngoài sảnh
                 </label>
 
+                {!isRankedUnlocked(profile.normalGamesPlayed ?? 0) && (
+                  <div className="glass-bento ranked-gate-box">
+                    <span className="hint-note" style={{ color: 'var(--amber)' }}>
+                      Ghép Ranked đang khóa: cần hoàn thành {profile.normalGamesPlayed ?? 0}/{NORMAL_GAMES_FOR_RANKED} ván thường (Đánh Bot hoặc Phòng Tùy chọn).
+                    </span>
+                  </div>
+                )}
+
+                {rankedLockError && (
+                  <p className="hint-note" style={{ color: 'var(--rose)' }}>
+                    {rankedLockError}
+                  </p>
+                )}
+
+                {matchmakeState === 'searching' && matchmakeInfo && (
+                  <div className="queue-status-box">
+                    <div className="mode-elo-head">
+                      <strong>
+                        Đang tìm đối thủ {GAME_MODE_LABELS[matchmakeInfo.gameMode]}…
+                      </strong>
+                      <span className="glass-dot-tag compact">
+                        ±{matchmakeInfo.searchRange} Elo
+                      </span>
+                    </div>
+                    <span className="hint-note">
+                      Đã chờ {Math.floor(matchmakeInfo.waitedMs / 1000)}s · Tự mở rộng +50 mỗi 30s (tối đa ±300 Elo).
+                    </span>
+                    <button
+                      type="button"
+                      className="glass-btn slim"
+                      onClick={() => void handleCancelMatchmake()}
+                    >
+                      Hủy tìm trận
+                    </button>
+                  </div>
+                )}
+
+                {matchmakeState === 'bot_prompt' && (
+                  <div className="queue-status-box">
+                    <strong>Đã chờ 3 phút chưa có đối thủ phù hợp</strong>
+                    <span className="hint-note">
+                      Bạn có thể chờ thêm hoặc chuyển sang đấu với Bot (Bot không tính Elo).
+                    </span>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="glass-btn slim"
+                        onClick={() => void handleQuickMatchmake(true)}
+                      >
+                        Chờ tiếp
+                      </button>
+                      <button
+                        type="button"
+                        className="glass-cta slim"
+                        onClick={() => {
+                          void handleCancelMatchmake();
+                          setNavTab('play');
+                          startNewLocalGame('bot', revealMode, humanSide, botLevel, gameMode);
+                        }}
+                      >
+                        Đánh với Bot (Không tính Elo)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="btn-row" style={{ marginTop: 4 }}>
                   <button
                     type="button"
                     className="glass-cta"
-                    disabled={matchmakeState === 'searching'}
-                    onClick={() => void handleQuickMatchmake()}
+                    disabled={matchmakeState !== 'idle'}
+                    onClick={() => void handleQuickMatchmake(false)}
                   >
-                    {matchmakeState === 'searching' ? 'Đang tìm đối thủ…' : 'Tự ghép nhanh'}
+                    {matchmakeState === 'searching'
+                      ? 'Đang tìm đối thủ…'
+                      : 'Tự ghép nhanh (Ranked)'}
                   </button>
                   <button
                     type="button"
                     className="glass-btn"
                     onClick={() => void handleCreateRoom()}
                   >
-                    Tạo phòng mới
+                    Tạo phòng Tùy chọn (Không tính Elo)
                   </button>
                 </div>
 
@@ -2229,7 +2470,7 @@ export const App: React.FC = () => {
                 {publicRooms.length === 0 ? (
                   <div className="empty-state">
                     <p className="hint-note">
-                      Hiện chưa có phòng công khai đang chờ — bấm "Tạo phòng mới" hoặc "Tự ghép nhanh" để bắt đầu.
+                      Hiện chưa có phòng công khai đang chờ — bấm "Tạo phòng Tùy chọn" hoặc "Tự ghép nhanh" để bắt đầu.
                     </p>
                   </div>
                 ) : (
@@ -2239,7 +2480,13 @@ export const App: React.FC = () => {
                         <div>
                           <strong>#{r.code}</strong> · {r.hostName} ({r.hostElo})
                           <div className="hint-note">
-                            {TIME_CONTROLS[r.timeControl]?.label ?? r.timeControl} ·{' '}
+                            {GAME_MODE_LABELS[r.gameMode ?? 'co_up']} ·{' '}
+                            {r.matchType === 'swiss'
+                              ? 'Giải Swiss'
+                              : r.matchType === 'ranked'
+                                ? 'Ranked'
+                                : 'Tùy chọn (Không Elo)'}{' '}
+                            · {TIME_CONTROLS[r.timeControl]?.label ?? r.timeControl} ·{' '}
                             {r.status === 'waiting' ? 'Đang chờ' : 'Đang đấu'} · {r.playersCount}/2
                           </div>
                         </div>
@@ -2370,10 +2617,29 @@ export const App: React.FC = () => {
               </button>
             </div>
 
+            {draftMode !== 'puzzle' && (
+              <div className="seg-bar">
+                <button
+                  type="button"
+                  className={`seg-btn${draftGameMode === 'co_up' ? ' active' : ''}`}
+                  onClick={() => setDraftGameMode('co_up')}
+                >
+                  Cờ Úp
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn${draftGameMode === 'co_tuong' ? ' active' : ''}`}
+                  onClick={() => setDraftGameMode('co_tuong')}
+                >
+                  Cờ Tướng
+                </button>
+              </div>
+            )}
+
             {draftMode === 'bot' && (
               <>
                 <label className="field-label">
-                  Độ khó AI (6 cấp):
+                  Độ khó AI (6 cấp · Không tính Elo):
                   <select
                     className="glass-input input-box"
                     value={draftBotLevel}
@@ -2388,7 +2654,7 @@ export const App: React.FC = () => {
                 </label>
 
                 <div className="setup-level-note">
-                  <strong>{BOT_LEVEL_LABELS[draftBotLevel]}:</strong> {BOT_LEVEL_DESCRIPTIONS[draftBotLevel]}
+                  <strong>{BOT_LEVEL_LABELS[draftBotLevel]}:</strong> {BOT_LEVEL_DESCRIPTIONS[draftBotLevel]} · <em>Đánh với Bot không cộng/trừ điểm Elo (chỉ tính tiến độ mở khóa Ranked).</em>
                 </div>
 
                 <label className="field-label">
@@ -2443,7 +2709,7 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {draftMode !== 'puzzle' && (
+            {draftMode !== 'puzzle' && draftGameMode === 'co_up' && (
               <label className="field-label">
                 Chế độ ăn quân úp:
                 <select
@@ -2456,6 +2722,12 @@ export const App: React.FC = () => {
                   <option value="capturer">Chỉ người ăn thấy (Giải đấu)</option>
                 </select>
               </label>
+            )}
+
+            {draftMode !== 'puzzle' && draftGameMode === 'co_tuong' && (
+              <p className="hint-note">
+                Cờ Tướng truyền thống mở ngửa toàn bộ 32 quân từ đầu; Sĩ đi trong cung, Tượng không qua sông.
+              </p>
             )}
 
             <button type="button" className="glass-cta" onClick={applySetupChoice}>
@@ -2480,7 +2752,13 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setConfirmNewGameModal(false);
                   if (draftMode !== 'puzzle') {
-                    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel);
+                    startNewLocalGame(
+                      draftMode,
+                      draftRevealMode,
+                      draftSide,
+                      draftBotLevel,
+                      draftGameMode,
+                    );
                   } else {
                     handleNextPuzzle();
                   }

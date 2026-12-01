@@ -12,7 +12,7 @@ import {
   pseudoMoves,
   squareAttacked,
 } from './rules.js';
-import type { BotLevel, GameState, MoveCandidate, Piece, PieceType, Side } from './types.js';
+import type { BotLevel, GameMode, GameState, MoveCandidate, Piece, PieceType, Side } from './types.js';
 
 export interface BotSearchConfig {
   maxDepth: number;
@@ -250,6 +250,7 @@ export function evaluateForSide(
   beliefValueRed: number,
   beliefValueBlack: number,
   useTacticalHeuristics = false,
+  gameMode: GameMode = 'co_up',
 ): number {
   let score = 0;
   let redG: Piece | null = null;
@@ -390,8 +391,8 @@ export function evaluateForSide(
     }
   }
 
-  if (inCheck(otherSide(perspectiveSide), pieces)) score += 32;
-  if (inCheck(perspectiveSide, pieces)) score -= 32;
+  if (inCheck(otherSide(perspectiveSide), pieces, gameMode)) score += 32;
+  if (inCheck(perspectiveSide, pieces, gameMode)) score -= 32;
 
   return Math.round(score);
 }
@@ -419,6 +420,7 @@ function generateLegalSearchMoves(
   ttMoveKey: number,
   killersPly: [number, number] | undefined,
   history: Map<number, number> | undefined,
+  gameMode: GameMode = 'co_up',
 ): SearchMove[] {
   const grid = buildBoardGrid(pieces);
   const pieceById = new Map<number, Piece>();
@@ -430,7 +432,7 @@ function generateLegalSearchMoves(
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i];
     if (p.captured || p.side !== side) continue;
-    const candidates = pseudoMoves(p, grid);
+    const candidates = pseudoMoves(p, grid, gameMode);
     for (let j = 0; j < candidates.length; j++) {
       const m = candidates[j];
       if (capturesOnly && m.capId === null) continue;
@@ -449,7 +451,7 @@ function generateLegalSearchMoves(
 
       const sgrid = buildBoardGrid(pieces);
       const g = findGeneral(pieces, side);
-      const ok = !g || !squareAttacked(pieces, sgrid, g.row, g.col, otherSide(side));
+      const ok = !g || !squareAttacked(pieces, sgrid, g.row, g.col, otherSide(side), gameMode);
 
       p.row = oldR;
       p.col = oldC;
@@ -543,6 +545,7 @@ export function pickBestBotMove(
 ): BotPickResult | null {
   const cfg = BOT_LEVEL_CONFIGS[level] ?? BOT_LEVEL_CONFIGS.medium;
   const aiSide = state.turn;
+  const gameMode: GameMode = state.gameMode ?? 'co_up';
 
   // Strip hidden identities on face-down pieces immediately so search physically cannot peek!
   const searchPieces: Piece[] = clonePieces(state.pieces).map((p) => {
@@ -558,7 +561,15 @@ export function pickBestBotMove(
   const pieceById = new Map<number, Piece>();
   for (const p of searchPieces) pieceById.set(p.id, p);
 
-  const rootMoves = generateLegalSearchMoves(searchPieces, aiSide, false, -1, undefined, undefined);
+  const rootMoves = generateLegalSearchMoves(
+    searchPieces,
+    aiSide,
+    false,
+    -1,
+    undefined,
+    undefined,
+    gameMode,
+  );
   if (rootMoves.length === 0) return null;
 
   const deadline = Date.now() + cfg.timeMs;
@@ -600,12 +611,21 @@ export function pickBestBotMove(
       beliefRed,
       beliefBlack,
       cfg.useTacticalHeuristics,
+      gameMode,
     );
     if (qPly >= cfg.quiescenceDepth) return standPat;
     if (standPat >= beta) return beta;
     let a = Math.max(alpha, standPat);
 
-    const caps = generateLegalSearchMoves(searchPieces, side, true, -1, undefined, undefined);
+    const caps = generateLegalSearchMoves(
+      searchPieces,
+      side,
+      true,
+      -1,
+      undefined,
+      undefined,
+      gameMode,
+    );
     for (let i = 0; i < caps.length; i++) {
       const sm = caps[i];
       const undo = applySearchMove(sm.piece, sm.move, pieceById);
@@ -660,10 +680,11 @@ export function pickBestBotMove(
         beliefRed,
         beliefBlack,
         cfg.useTacticalHeuristics,
+        gameMode,
       );
     }
 
-    const inCheckNow = inCheck(side, searchPieces);
+    const inCheckNow = inCheck(side, searchPieces, gameMode);
 
     // Null-Move Pruning (safe guard: never when in check or without major pieces)
     if (
@@ -695,6 +716,7 @@ export function pickBestBotMove(
       ttMoveKey,
       killers[ply],
       history,
+      gameMode,
     );
     if (moves.length === 0) {
       return -MATE_SCORE + ply * 10;
@@ -839,7 +861,7 @@ export function pickBestBotMove(
   }
 
   if (cfg.blunderRate > 0 && Math.random() < cfg.blunderRate) {
-    const legalFallback = allLegalMoves(aiSide, state.pieces);
+    const legalFallback = allLegalMoves(aiSide, state.pieces, gameMode);
     if (legalFallback.length > 0) {
       const chosen = legalFallback[Math.floor(Math.random() * legalFallback.length)];
       return {
@@ -880,10 +902,11 @@ export function evaluatePublicAdvantage(state: GameState): { scoreCp: number; re
     return { scoreCp: 0, redWinPct: 50 };
   }
 
+  const gameMode: GameMode = state.gameMode ?? 'co_up';
   const publicPieces = clonePieces(state.pieces).map((p) => (p.faceDown ? { ...p, type: null } : p));
   const beliefRed = computeBeliefFaceDownValue(publicPieces, 'red', state, 'red');
   const beliefBlack = computeBeliefFaceDownValue(publicPieces, 'black', state, 'red');
-  const scoreCp = evaluateForSide(publicPieces, 'red', beliefRed, beliefBlack, false);
+  const scoreCp = evaluateForSide(publicPieces, 'red', beliefRed, beliefBlack, false, gameMode);
 
   // Smooth logistic curve mapping centipawns (~600 = 1 Rook) to 5%..95%
   const clamped = Math.max(-2400, Math.min(2400, scoreCp));

@@ -1978,3 +1978,152 @@ html.is-macos .studio-rail {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+
+
+/* Unified 9-Tier Rank Badges, Dual-Mode Elo, Matchmaking & Post-Match Summary */
+.rank-badge-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.rank-emblem-char {
+  font-weight: 800;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.rank-mat-gold,
+.rank-mat-gold-crown {
+  border-color: rgba(217, 152, 24, 0.45);
+}
+
+.rank-mat-diamond,
+.rank-mat-platinum {
+  border-color: rgba(56, 146, 232, 0.45);
+}
+
+.rank-mat-crimson-diamond,
+.rank-mat-dragon-crown {
+  border-color: rgba(206, 48, 68, 0.5);
+  background: rgba(206, 48, 68, 0.12);
+}
+
+.champion-crown-tag {
+  border-color: rgba(217, 152, 24, 0.55);
+  background: rgba(217, 152, 24, 0.14);
+  font-weight: 700;
+}
+
+.dual-mode-elo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mode-elo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+}
+
+.mode-elo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ranked-gate-box {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rank-ladder-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rank-tier-row {
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+}
+
+.rank-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.win-elo-box {
+  margin: 4px 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+}
+
+.win-elo-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.elo-delta.pos {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.elo-delta.neg {
+  color: var(--rose);
+  font-weight: 700;
+}
+
+.win-rank-change {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.win-rank-change.promoted {
+  color: var(--green);
+}
+
+.win-rank-change.demoted {
+  color: var(--rose);
+}
+
+.queue-status-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--field-bg);
+  border: 0.5px solid var(--primary-rim);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .dual-mode-elo-grid,
+  .rank-ladder-grid {
+    grid-template-columns: 1fr;
+  }
+}

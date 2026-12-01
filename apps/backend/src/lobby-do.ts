@@ -5,17 +5,29 @@ import {
   DAILY_STREAK_REWARDS,
   DEFAULT_EQUIPPED,
   DEFAULT_OWNED,
+  INITIAL_ELO,
+  MATCHMAKE_BOT_SUGGEST_MS,
+  NORMAL_GAMES_FOR_RANKED,
+  PLACEMENT_GAMES_REQUIRED,
   calculateEloUpdate,
+  canMatchPlayers,
+  computeMatchmakeRange,
   findShopItem,
+  isRankedUnlocked,
   rollMysteryChestReward,
   type ChestReward,
   type CosmeticSlot,
   type EquippedCosmetics,
+  type GameMode,
   type LeaderboardEntry,
+  type MatchEloSummary,
+  type MatchType,
+  type ModeRatingStats,
   type PlayerProfile,
   type PublicRoomSummary,
   type QuestProgressItem,
   type RevealMode,
+  type SeasonChampionInfo,
   type Side,
   type TimeControlId,
   type TournamentInfo,
@@ -28,16 +40,21 @@ interface QueueTicket {
   playerId: string;
   name: string;
   elo: number;
+  rankedGames: number;
   avatarColor: string;
+  gameMode: GameMode;
   timeControl: TimeControlId;
   revealMode: RevealMode;
   createdAt: number;
+  lastSeenAt: number;
 }
 
 export interface MatchResultInput {
   matchId: string;
   roomCode: string;
   tournamentId?: string;
+  gameMode?: GameMode;
+  matchType?: MatchType;
   redId: string;
   redName: string;
   blackId: string;
@@ -53,6 +70,24 @@ interface StoredQuests {
   day: string;
   items: Record<string, { progress: number; claimed: boolean }>;
 }
+
+type PlayerSqlRow = {
+  id: string;
+  name: string;
+  avatar_color: string;
+  elo: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  co_tuong_elo: number;
+  co_tuong_wins: number;
+  co_tuong_losses: number;
+  co_tuong_draws: number;
+  ranked_games_co_up: number;
+  ranked_games_co_tuong: number;
+  normal_games: number;
+  updated_at: number;
+};
 
 function todayUtcKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -73,12 +108,21 @@ export class LobbyDO extends DurableObject<Env> {
           wins INTEGER NOT NULL DEFAULT 0,
           losses INTEGER NOT NULL DEFAULT 0,
           draws INTEGER NOT NULL DEFAULT 0,
+          co_tuong_elo INTEGER NOT NULL DEFAULT 1200,
+          co_tuong_wins INTEGER NOT NULL DEFAULT 0,
+          co_tuong_losses INTEGER NOT NULL DEFAULT 0,
+          co_tuong_draws INTEGER NOT NULL DEFAULT 0,
+          ranked_games_co_up INTEGER NOT NULL DEFAULT 0,
+          ranked_games_co_tuong INTEGER NOT NULL DEFAULT 0,
+          normal_games INTEGER NOT NULL DEFAULT 0,
           updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS rooms (
           code TEXT PRIMARY KEY,
           host_name TEXT NOT NULL,
           host_elo INTEGER NOT NULL DEFAULT 1200,
+          game_mode TEXT NOT NULL DEFAULT 'co_up',
+          match_type TEXT NOT NULL DEFAULT 'casual',
           time_control TEXT NOT NULL,
           reveal_mode TEXT NOT NULL,
           is_public INTEGER NOT NULL DEFAULT 1,
@@ -92,6 +136,8 @@ export class LobbyDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS matches (
           id TEXT PRIMARY KEY,
           room_code TEXT NOT NULL,
+          game_mode TEXT NOT NULL DEFAULT 'co_up',
+          match_type TEXT NOT NULL DEFAULT 'casual',
           red_name TEXT NOT NULL,
           black_name TEXT NOT NULL,
           winner TEXT,
@@ -117,6 +163,7 @@ export class LobbyDO extends DurableObject<Env> {
           name TEXT NOT NULL,
           subtitle TEXT NOT NULL,
           format TEXT NOT NULL,
+          game_mode TEXT NOT NULL DEFAULT 'co_up',
           time_control TEXT NOT NULL,
           reveal_mode TEXT NOT NULL,
           prize_coins INTEGER NOT NULL,
@@ -143,10 +190,32 @@ export class LobbyDO extends DurableObject<Env> {
           updated_at INTEGER NOT NULL,
           PRIMARY KEY (tournament_id, player_id)
         );
+        CREATE TABLE IF NOT EXISTS season_champions (
+          id TEXT PRIMARY KEY,
+          season_number INTEGER NOT NULL,
+          label TEXT NOT NULL,
+          player_id TEXT NOT NULL,
+          player_name TEXT NOT NULL,
+          game_mode TEXT NOT NULL,
+          peak_elo INTEGER NOT NULL DEFAULT 1200,
+          awarded_at INTEGER NOT NULL
+        );
       `);
       // Safe column migrations for live Durable Object SQLite upgrades
       for (const ddl of [
+        `ALTER TABLE players ADD COLUMN co_tuong_elo INTEGER NOT NULL DEFAULT 1200`,
+        `ALTER TABLE players ADD COLUMN co_tuong_wins INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE players ADD COLUMN co_tuong_losses INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE players ADD COLUMN co_tuong_draws INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE players ADD COLUMN ranked_games_co_up INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE players ADD COLUMN ranked_games_co_tuong INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE players ADD COLUMN normal_games INTEGER NOT NULL DEFAULT 0`,
         `ALTER TABLE rooms ADD COLUMN tournament_id TEXT`,
+        `ALTER TABLE rooms ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'co_up'`,
+        `ALTER TABLE rooms ADD COLUMN match_type TEXT NOT NULL DEFAULT 'casual'`,
+        `ALTER TABLE matches ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'co_up'`,
+        `ALTER TABLE matches ADD COLUMN match_type TEXT NOT NULL DEFAULT 'casual'`,
+        `ALTER TABLE tournaments ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'co_up'`,
         `ALTER TABLE player_wallets ADD COLUMN pro_plan TEXT NOT NULL DEFAULT 'none'`,
         `ALTER TABLE player_wallets ADD COLUMN ad_free INTEGER NOT NULL DEFAULT 0`,
         `ALTER TABLE player_wallets ADD COLUMN account_name TEXT`,
@@ -180,8 +249,9 @@ export class LobbyDO extends DurableObject<Env> {
       {
         id: 'swiss-1200',
         name: 'Giải Swiss 12:00 (Trưa)',
-        subtitle: 'Khung giờ trưa 12:00 · Hệ Thụy Sĩ 5+3 · Lật quân công khai',
+        subtitle: 'Cờ Úp · Khung giờ trưa 12:00 · Hệ Thụy Sĩ 5+3 · Lật quân công khai',
         format: 'Swiss · 12:00',
+        gameMode: 'co_up',
         timeControl: 'blitz5',
         revealMode: 'flip',
         prizeCoins: 1500,
@@ -191,8 +261,9 @@ export class LobbyDO extends DurableObject<Env> {
       {
         id: 'swiss-1900',
         name: 'Giải Swiss 19:00 (Tối)',
-        subtitle: 'Khung giờ vàng 19:00 · Hệ Thụy Sĩ 10+5 · Không lật quân ăn',
+        subtitle: 'Cờ Úp · Khung giờ vàng 19:00 · Hệ Thụy Sĩ 10+5 · Không lật quân ăn',
         format: 'Swiss · 19:00',
+        gameMode: 'co_up',
         timeControl: 'rapid10',
         revealMode: 'hide',
         prizeCoins: 2500,
@@ -200,10 +271,23 @@ export class LobbyDO extends DurableObject<Env> {
         endsAt: weekAhead,
       },
       {
+        id: 'swiss-ct-2000',
+        name: 'Giải Swiss Cờ Tướng 20:00',
+        subtitle: 'Cờ Tướng truyền thống · Khung giờ 20:00 · Hệ Thụy Sĩ 10+5 · Tính Elo Cờ Tướng',
+        format: 'Swiss · 20:00',
+        gameMode: 'co_tuong',
+        timeControl: 'rapid10',
+        revealMode: 'flip',
+        prizeCoins: 2800,
+        prizeGems: 60,
+        endsAt: weekAhead,
+      },
+      {
         id: 'swiss-2100',
         name: 'Giải Swiss 21:00 (Cao Thủ)',
-        subtitle: 'Khung giờ tối 21:00 · Hệ Thụy Sĩ 10+5 · Chỉ người ăn thấy',
+        subtitle: 'Cờ Úp · Khung giờ tối 21:00 · Hệ Thụy Sĩ 10+5 · Chỉ người ăn thấy',
         format: 'Swiss · 21:00',
+        gameMode: 'co_up',
         timeControl: 'rapid10',
         revealMode: 'capturer',
         prizeCoins: 3500,
@@ -214,12 +298,13 @@ export class LobbyDO extends DurableObject<Env> {
 
     for (const s of seeds) {
       this.ctx.storage.sql.exec(
-        `INSERT INTO tournaments (id, name, subtitle, format, time_control, reveal_mode, prize_coins, prize_gems, status, ends_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        `INSERT INTO tournaments (id, name, subtitle, format, game_mode, time_control, reveal_mode, prize_coins, prize_gems, status, ends_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            subtitle = excluded.subtitle,
            format = excluded.format,
+           game_mode = excluded.game_mode,
            time_control = excluded.time_control,
            reveal_mode = excluded.reveal_mode,
            prize_coins = excluded.prize_coins,
@@ -228,6 +313,7 @@ export class LobbyDO extends DurableObject<Env> {
         s.name,
         s.subtitle,
         s.format,
+        s.gameMode,
         s.timeControl,
         s.revealMode,
         s.prizeCoins,
@@ -253,6 +339,8 @@ export class LobbyDO extends DurableObject<Env> {
         code: string;
         host_name: string;
         host_elo: number;
+        game_mode: string;
+        match_type: string;
         time_control: string;
         reveal_mode: string;
         is_public: number;
@@ -262,7 +350,7 @@ export class LobbyDO extends DurableObject<Env> {
         spectators_count: number;
         created_at: number;
       }>(
-        `SELECT code, host_name, host_elo, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at
+        `SELECT code, host_name, host_elo, game_mode, match_type, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at
          FROM rooms
          WHERE is_public = 1 AND status != 'finished'
          ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, updated_at DESC
@@ -274,6 +362,8 @@ export class LobbyDO extends DurableObject<Env> {
       code: r.code,
       hostName: r.host_name,
       hostElo: r.host_elo,
+      gameMode: (r.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up') as GameMode,
+      matchType: (r.match_type === 'ranked' || r.match_type === 'swiss' ? r.match_type : 'casual') as MatchType,
       timeControl: r.time_control as TimeControlId,
       revealMode: r.reveal_mode as RevealMode,
       isPublic: r.is_public === 1,
@@ -297,6 +387,255 @@ export class LobbyDO extends DurableObject<Env> {
     }
   }
 
+  private ensurePlayerRow(id: string, name = 'Kỳ Thủ', avatarColor = '#b33724'): PlayerSqlRow {
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<PlayerSqlRow>(
+        `SELECT id, name, avatar_color, elo, wins, losses, draws,
+                co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
+                ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
+         FROM players WHERE id = ?`,
+        id,
+      )
+      .toArray();
+    if (rows.length > 0) return rows[0];
+
+    const safeName = name.trim().slice(0, 28) || 'Kỳ Thủ';
+    const safeColor = avatarColor || '#b33724';
+    this.ctx.storage.sql.exec(
+      `INSERT INTO players (
+         id, name, avatar_color, elo, wins, losses, draws,
+         co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
+         ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
+       ) VALUES (?, ?, ?, ?, 0, 0, 0, ?, 0, 0, 0, 0, 0, 0, ?)`,
+      id,
+      safeName,
+      safeColor,
+      INITIAL_ELO,
+      INITIAL_ELO,
+      now,
+    );
+    return {
+      id,
+      name: safeName,
+      avatar_color: safeColor,
+      elo: INITIAL_ELO,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      co_tuong_elo: INITIAL_ELO,
+      co_tuong_wins: 0,
+      co_tuong_losses: 0,
+      co_tuong_draws: 0,
+      ranked_games_co_up: 0,
+      ranked_games_co_tuong: 0,
+      normal_games: 0,
+      updated_at: now,
+    };
+  }
+
+  private getModeStatsFromRow(row: PlayerSqlRow, mode: GameMode): ModeRatingStats {
+    if (mode === 'co_tuong') {
+      const games = Math.max(
+        row.ranked_games_co_tuong,
+        row.co_tuong_wins + row.co_tuong_losses + row.co_tuong_draws,
+      );
+      return {
+        elo: row.co_tuong_elo,
+        wins: row.co_tuong_wins,
+        losses: row.co_tuong_losses,
+        draws: row.co_tuong_draws,
+        rankedGames: games,
+        placementRemaining: Math.max(0, PLACEMENT_GAMES_REQUIRED - games),
+      };
+    }
+    const games = Math.max(row.ranked_games_co_up, row.wins + row.losses + row.draws);
+    return {
+      elo: row.elo,
+      wins: row.wins,
+      losses: row.losses,
+      draws: row.draws,
+      rankedGames: games,
+      placementRemaining: Math.max(0, PLACEMENT_GAMES_REQUIRED - games),
+    };
+  }
+
+  private listChampionsForPlayer(playerId: string): SeasonChampionInfo[] {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        season_number: number;
+        label: string;
+        game_mode: string;
+        peak_elo: number;
+        awarded_at: number;
+      }>(
+        `SELECT season_number, label, game_mode, peak_elo, awarded_at
+         FROM season_champions
+         WHERE player_id = ?
+         ORDER BY season_number DESC, awarded_at DESC`,
+        playerId,
+      )
+      .toArray();
+    return rows.map((r) => ({
+      seasonNumber: r.season_number,
+      label: r.label,
+      gameMode: (r.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up') as GameMode,
+      peakElo: r.peak_elo,
+      awardedAt: r.awarded_at,
+    }));
+  }
+
+  private formatPlayerProfile(row: PlayerSqlRow): PlayerProfile {
+    const coUp = this.getModeStatsFromRow(row, 'co_up');
+    const coTuong = this.getModeStatsFromRow(row, 'co_tuong');
+    return {
+      id: row.id,
+      name: row.name,
+      avatarColor: row.avatar_color,
+      elo: coUp.elo,
+      wins: coUp.wins,
+      losses: coUp.losses,
+      draws: coUp.draws,
+      ratings: {
+        co_up: coUp,
+        co_tuong: coTuong,
+      },
+      normalGamesPlayed: row.normal_games,
+      rankedUnlocked: isRankedUnlocked(row.normal_games),
+      championTitles: this.listChampionsForPlayer(row.id),
+    };
+  }
+
+  async getPlayerProfile(id: string): Promise<PlayerProfile> {
+    const row = this.ensurePlayerRow(id);
+    return this.formatPlayerProfile(row);
+  }
+
+  async getPlayerModeSeatRating(
+    id: string,
+    gameMode: GameMode,
+    name?: string,
+    avatarColor?: string,
+  ): Promise<{ elo: number; rankedGames: number }> {
+    const row = this.ensurePlayerRow(id, name, avatarColor);
+    const stats = this.getModeStatsFromRow(row, gameMode);
+    return { elo: stats.elo, rankedGames: stats.rankedGames };
+  }
+
+  async recordNormalGame(id: string, name?: string, avatarColor?: string): Promise<PlayerProfile> {
+    this.ensurePlayerRow(id, name, avatarColor);
+    this.ctx.storage.sql.exec(
+      `UPDATE players SET normal_games = normal_games + 1, updated_at = ? WHERE id = ?`,
+      Date.now(),
+      id,
+    );
+    return this.getPlayerProfile(id);
+  }
+
+  async listSeasonChampions(gameMode?: GameMode): Promise<Array<SeasonChampionInfo & { playerId: string; playerName: string }>> {
+    const rows = gameMode
+      ? this.ctx.storage.sql
+          .exec<{
+            season_number: number;
+            label: string;
+            player_id: string;
+            player_name: string;
+            game_mode: string;
+            peak_elo: number;
+            awarded_at: number;
+          }>(
+            `SELECT season_number, label, player_id, player_name, game_mode, peak_elo, awarded_at
+             FROM season_champions WHERE game_mode = ? ORDER BY season_number DESC`,
+            gameMode,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{
+            season_number: number;
+            label: string;
+            player_id: string;
+            player_name: string;
+            game_mode: string;
+            peak_elo: number;
+            awarded_at: number;
+          }>(
+            `SELECT season_number, label, player_id, player_name, game_mode, peak_elo, awarded_at
+             FROM season_champions ORDER BY season_number DESC, game_mode ASC`,
+          )
+          .toArray();
+    return rows.map((r) => ({
+      seasonNumber: r.season_number,
+      label: r.label,
+      playerId: r.player_id,
+      playerName: r.player_name,
+      gameMode: (r.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up') as GameMode,
+      peakElo: r.peak_elo,
+      awardedAt: r.awarded_at,
+    }));
+  }
+
+  async awardSeasonChampion(input: {
+    seasonNumber: number;
+    gameMode: GameMode;
+    playerId?: string;
+  }): Promise<SeasonChampionInfo & { playerId: string; playerName: string }> {
+    const seasonNum = Math.max(1, Math.floor(input.seasonNumber));
+    const label = `Vô Địch Mùa ${seasonNum}`;
+    const mode: GameMode = input.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+
+    let target: PlayerSqlRow | null = null;
+    if (input.playerId) {
+      target = this.ensurePlayerRow(input.playerId);
+    } else {
+      const orderCol = mode === 'co_tuong' ? 'co_tuong_elo' : 'elo';
+      const top = this.ctx.storage.sql
+        .exec<PlayerSqlRow>(
+          `SELECT id, name, avatar_color, elo, wins, losses, draws,
+                  co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
+                  ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
+           FROM players ORDER BY ${orderCol} DESC, updated_at DESC LIMIT 1`,
+        )
+        .toArray();
+      target = top[0] ?? null;
+    }
+
+    if (!target) {
+      throw new Error('Chưa có kỳ thủ để trao danh hiệu mùa giải.');
+    }
+
+    const peakElo = mode === 'co_tuong' ? target.co_tuong_elo : target.elo;
+    const now = Date.now();
+    const recordId = `season-${seasonNum}-${mode}`;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO season_champions (id, season_number, label, player_id, player_name, game_mode, peak_elo, awarded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         label = excluded.label,
+         player_id = excluded.player_id,
+         player_name = excluded.player_name,
+         peak_elo = excluded.peak_elo,
+         awarded_at = excluded.awarded_at`,
+      recordId,
+      seasonNum,
+      label,
+      target.id,
+      target.name,
+      mode,
+      peakElo,
+      now,
+    );
+
+    return {
+      seasonNumber: seasonNum,
+      label,
+      playerId: target.id,
+      playerName: target.name,
+      gameMode: mode,
+      peakElo,
+      awardedAt: now,
+    };
+  }
+
   async upsertProfile(input: {
     id: string;
     name: string;
@@ -305,39 +644,7 @@ export class LobbyDO extends DurableObject<Env> {
     const now = Date.now();
     const safeName = input.name.trim().slice(0, 28) || 'Kỳ Thủ';
     const safeColor = input.avatarColor || '#b33724';
-
-    const existing = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        name: string;
-        avatar_color: string;
-        elo: number;
-        wins: number;
-        losses: number;
-        draws: number;
-      }>(`SELECT id, name, avatar_color, elo, wins, losses, draws FROM players WHERE id = ?`, input.id)
-      .toArray();
-
-    if (existing.length === 0) {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO players (id, name, avatar_color, elo, wins, losses, draws, updated_at)
-         VALUES (?, ?, ?, 1200, 0, 0, 0, ?)`,
-        input.id,
-        safeName,
-        safeColor,
-        now,
-      );
-      return {
-        id: input.id,
-        name: safeName,
-        avatarColor: safeColor,
-        elo: 1200,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-      };
-    }
-
+    this.ensurePlayerRow(input.id, safeName, safeColor);
     this.ctx.storage.sql.exec(
       `UPDATE players SET name = ?, avatar_color = ?, updated_at = ? WHERE id = ?`,
       safeName,
@@ -345,54 +652,60 @@ export class LobbyDO extends DurableObject<Env> {
       now,
       input.id,
     );
-    const row = existing[0];
-    return {
-      id: row.id,
-      name: safeName,
-      avatarColor: safeColor,
-      elo: row.elo,
-      wins: row.wins,
-      losses: row.losses,
-      draws: row.draws,
-    };
+    return this.getPlayerProfile(input.id);
   }
 
-  async getLeaderboard(limit = 30): Promise<LeaderboardEntry[]> {
+  async getLeaderboard(limit = 30, gameMode: GameMode = 'co_up'): Promise<LeaderboardEntry[]> {
+    const mode: GameMode = gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+    const orderSql =
+      mode === 'co_tuong'
+        ? `ORDER BY co_tuong_elo DESC, co_tuong_wins DESC, updated_at DESC`
+        : `ORDER BY elo DESC, wins DESC, updated_at DESC`;
+
     const rows = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        name: string;
-        avatar_color: string;
-        elo: number;
-        wins: number;
-        losses: number;
-        draws: number;
-        updated_at: number;
-      }>(
-        `SELECT id, name, avatar_color, elo, wins, losses, draws, updated_at
+      .exec<PlayerSqlRow>(
+        `SELECT id, name, avatar_color, elo, wins, losses, draws,
+                co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
+                ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
          FROM players
-         ORDER BY elo DESC, wins DESC, updated_at DESC
+         ${orderSql}
          LIMIT ?`,
         Math.min(Math.max(limit, 1), 100),
       )
       .toArray();
 
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      avatarColor: r.avatar_color,
-      elo: r.elo,
-      wins: r.wins,
-      losses: r.losses,
-      draws: r.draws,
-      updatedAt: r.updated_at,
-    }));
+    const champions = await this.listSeasonChampions(mode);
+    const champByPlayer = new Map<string, string>();
+    for (const c of champions) {
+      if (!champByPlayer.has(c.playerId)) {
+        champByPlayer.set(c.playerId, c.label);
+      }
+    }
+
+    return rows.map((r) => {
+      const stats = this.getModeStatsFromRow(r, mode);
+      return {
+        id: r.id,
+        name: r.name,
+        avatarColor: r.avatar_color,
+        elo: stats.elo,
+        wins: stats.wins,
+        losses: stats.losses,
+        draws: stats.draws,
+        gameMode: mode,
+        rankedGames: stats.rankedGames,
+        activeChampionLabel: champByPlayer.get(r.id) ?? null,
+        updatedAt: r.updated_at,
+      };
+    });
   }
 
-  async getRecentMatches(limit = 25): Promise<
+  async getRecentMatches(limit = 25, gameMode?: GameMode): Promise<
     Array<{
       id: string;
       roomCode: string;
+      gameMode: GameMode;
+      matchType: MatchType;
       redName: string;
       blackName: string;
       winner: Side | null;
@@ -403,30 +716,55 @@ export class LobbyDO extends DurableObject<Env> {
       playedAt: number;
     }>
   > {
-    const rows = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        room_code: string;
-        red_name: string;
-        black_name: string;
-        winner: string | null;
-        reason: string;
-        moves_count: number;
-        time_control: string;
-        reveal_mode: string;
-        played_at: number;
-      }>(
-        `SELECT id, room_code, red_name, black_name, winner, reason, moves_count, time_control, reveal_mode, played_at
-         FROM matches
-         ORDER BY played_at DESC
-         LIMIT ?`,
-        Math.min(Math.max(limit, 1), 50),
-      )
-      .toArray();
+    const safeLimit = Math.min(Math.max(limit, 1), 50);
+    const rows = gameMode
+      ? this.ctx.storage.sql
+          .exec<{
+            id: string;
+            room_code: string;
+            game_mode: string;
+            match_type: string;
+            red_name: string;
+            black_name: string;
+            winner: string | null;
+            reason: string;
+            moves_count: number;
+            time_control: string;
+            reveal_mode: string;
+            played_at: number;
+          }>(
+            `SELECT id, room_code, game_mode, match_type, red_name, black_name, winner, reason, moves_count, time_control, reveal_mode, played_at
+             FROM matches WHERE game_mode = ? ORDER BY played_at DESC LIMIT ?`,
+            gameMode,
+            safeLimit,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{
+            id: string;
+            room_code: string;
+            game_mode: string;
+            match_type: string;
+            red_name: string;
+            black_name: string;
+            winner: string | null;
+            reason: string;
+            moves_count: number;
+            time_control: string;
+            reveal_mode: string;
+            played_at: number;
+          }>(
+            `SELECT id, room_code, game_mode, match_type, red_name, black_name, winner, reason, moves_count, time_control, reveal_mode, played_at
+             FROM matches ORDER BY played_at DESC LIMIT ?`,
+            safeLimit,
+          )
+          .toArray();
 
     return rows.map((r) => ({
       id: r.id,
       roomCode: r.room_code,
+      gameMode: (r.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up') as GameMode,
+      matchType: (r.match_type === 'ranked' || r.match_type === 'swiss' ? r.match_type : 'casual') as MatchType,
       redName: r.red_name,
       blackName: r.black_name,
       winner: (r.winner as Side | null) ?? null,
@@ -446,6 +784,8 @@ export class LobbyDO extends DurableObject<Env> {
     code: string;
     hostName: string;
     hostElo: number;
+    gameMode?: GameMode;
+    matchType?: MatchType;
     timeControl: TimeControlId;
     revealMode: RevealMode;
     isPublic: boolean;
@@ -455,12 +795,16 @@ export class LobbyDO extends DurableObject<Env> {
     spectatorsCount: number;
   }): Promise<void> {
     const now = Date.now();
+    const gameMode: GameMode = summary.gameMode ?? 'co_up';
+    const matchType: MatchType = summary.matchType ?? (summary.tournamentId ? 'swiss' : 'casual');
     this.ctx.storage.sql.exec(
-      `INSERT INTO rooms (code, host_name, host_elo, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO rooms (code, host_name, host_elo, game_mode, match_type, time_control, reveal_mode, is_public, tournament_id, status, players_count, spectators_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(code) DO UPDATE SET
          host_name = excluded.host_name,
          host_elo = excluded.host_elo,
+         game_mode = excluded.game_mode,
+         match_type = excluded.match_type,
          time_control = excluded.time_control,
          reveal_mode = excluded.reveal_mode,
          is_public = excluded.is_public,
@@ -472,6 +816,8 @@ export class LobbyDO extends DurableObject<Env> {
       summary.code,
       summary.hostName,
       summary.hostElo,
+      gameMode,
+      matchType,
       summary.timeControl,
       summary.revealMode,
       summary.isPublic ? 1 : 0,
@@ -488,31 +834,105 @@ export class LobbyDO extends DurableObject<Env> {
   async enqueueMatchmake(input: {
     playerId: string;
     name: string;
-    elo: number;
+    elo?: number;
     avatarColor: string;
+    gameMode?: GameMode;
     timeControl: TimeControlId;
     revealMode: RevealMode;
-  }): Promise<{ status: 'matched'; roomCode: string } | { status: 'queued'; queuePosition: number }> {
+  }): Promise<
+    | {
+        status: 'locked';
+        code: 'RANKED_LOCKED';
+        error: string;
+        normalGamesPlayed: number;
+        requiredNormalGames: number;
+      }
+    | { status: 'matched'; roomCode: string; gameMode: GameMode }
+    | {
+        status: 'queued';
+        queuePosition: number;
+        waitedMs: number;
+        searchRange: number;
+        botSuggestAfterMs: number;
+      }
+  > {
     const now = Date.now();
-    // Prune stale tickets (> 45s) and duplicates from same player
+    const gameMode: GameMode = input.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+    const revealMode: RevealMode = gameMode === 'co_tuong' ? 'flip' : input.revealMode;
+    const playerRow = this.ensurePlayerRow(input.playerId, input.name, input.avatarColor);
+
+    if (!isRankedUnlocked(playerRow.normal_games)) {
+      return {
+        status: 'locked',
+        code: 'RANKED_LOCKED',
+        error: `Tài khoản mới cần hoàn thành tối thiểu ${NORMAL_GAMES_FOR_RANKED} ván thường (Đánh với Bot hoặc Phòng Tùy chọn) trước khi vào ghép trận Ranked (${playerRow.normal_games}/${NORMAL_GAMES_FOR_RANKED}).`,
+        normalGamesPlayed: playerRow.normal_games,
+        requiredNormalGames: NORMAL_GAMES_FOR_RANKED,
+      };
+    }
+
+    const modeStats = this.getModeStatsFromRow(playerRow, gameMode);
+    const existingTicket = this.queue.find(
+      (q) =>
+        q.playerId === input.playerId &&
+        q.gameMode === gameMode &&
+        q.timeControl === input.timeControl &&
+        q.revealMode === revealMode,
+    );
+    const createdAt = existingTicket ? existingTicket.createdAt : now;
+
+    // Prune heartbeat timeouts (>35s without poll) and remove self before matching
     this.queue = this.queue.filter(
-      (q) => now - q.createdAt < 45_000 && q.playerId !== input.playerId,
+      (q) => now - q.lastSeenAt < 35_000 && q.playerId !== input.playerId,
     );
 
-    const opponentIdx = this.queue.findIndex(
-      (q) => q.timeControl === input.timeControl && q.revealMode === input.revealMode,
-    );
+    const myWaitedMs = now - createdAt;
+    let bestIdx = -1;
+    let bestDiff = Infinity;
 
-    if (opponentIdx !== -1) {
-      const opponent = this.queue.splice(opponentIdx, 1)[0];
+    for (let i = 0; i < this.queue.length; i++) {
+      const candidate = this.queue[i];
+      if (
+        candidate.gameMode !== gameMode ||
+        candidate.timeControl !== input.timeControl ||
+        candidate.revealMode !== revealMode
+      ) {
+        continue;
+      }
+      const ok = canMatchPlayers(
+        {
+          elo: modeStats.elo,
+          waitedMs: myWaitedMs,
+          rankedGames: modeStats.rankedGames,
+          gameMode,
+        },
+        {
+          elo: candidate.elo,
+          waitedMs: now - candidate.createdAt,
+          rankedGames: candidate.rankedGames,
+          gameMode: candidate.gameMode,
+        },
+      );
+      if (!ok) continue;
+      const diff = Math.abs(modeStats.elo - candidate.elo);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx !== -1) {
+      const opponent = this.queue.splice(bestIdx, 1)[0];
       const code = this.generateRoomCode();
       const roomStub = this.env.GAME_ROOM.getByName(code);
       await roomStub.initRoom({
         code,
         hostName: opponent.name,
         hostElo: opponent.elo,
+        gameMode,
+        matchType: 'ranked',
         timeControl: input.timeControl,
-        revealMode: input.revealMode,
+        revealMode,
         isPublic: false,
       });
 
@@ -520,18 +940,20 @@ export class LobbyDO extends DurableObject<Env> {
         code,
         hostName: opponent.name,
         hostElo: opponent.elo,
+        gameMode,
+        matchType: 'ranked',
         timeControl: input.timeControl,
-        revealMode: input.revealMode,
+        revealMode,
         isPublic: false,
         status: 'waiting',
         playersCount: 0,
         spectatorsCount: 0,
       });
 
-      // Notify opponent if listening on lobby WebSocket
       const matchMsg = JSON.stringify({
         type: 'match_found',
         roomCode: code,
+        gameMode,
         targetPlayerIds: [opponent.playerId, input.playerId],
       });
       for (const ws of this.ctx.getWebSockets()) {
@@ -542,20 +964,29 @@ export class LobbyDO extends DurableObject<Env> {
         }
       }
 
-      return { status: 'matched', roomCode: code };
+      return { status: 'matched', roomCode: code, gameMode };
     }
 
     this.queue.push({
       playerId: input.playerId,
       name: input.name,
-      elo: input.elo,
+      elo: modeStats.elo,
+      rankedGames: modeStats.rankedGames,
       avatarColor: input.avatarColor,
+      gameMode,
       timeControl: input.timeControl,
-      revealMode: input.revealMode,
-      createdAt: now,
+      revealMode,
+      createdAt,
+      lastSeenAt: now,
     });
 
-    return { status: 'queued', queuePosition: this.queue.length };
+    return {
+      status: 'queued',
+      queuePosition: this.queue.length,
+      waitedMs: myWaitedMs,
+      searchRange: computeMatchmakeRange(myWaitedMs, modeStats.rankedGames < PLACEMENT_GAMES_REQUIRED),
+      botSuggestAfterMs: MATCHMAKE_BOT_SUGGEST_MS,
+    };
   }
 
   async cancelMatchmake(playerId: string): Promise<void> {
@@ -564,77 +995,30 @@ export class LobbyDO extends DurableObject<Env> {
 
   async recordMatchResult(
     input: MatchResultInput,
-  ): Promise<{ redElo: number; blackElo: number; redDelta: number; blackDelta: number }> {
+  ): Promise<{
+    redElo: number;
+    blackElo: number;
+    redDelta: number;
+    blackDelta: number;
+    eloSummary: MatchEloSummary;
+  }> {
     const now = Date.now();
+    const gameMode: GameMode = input.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+    const matchType: MatchType =
+      input.matchType ?? (input.tournamentId ? 'swiss' : 'casual');
 
-    const ensurePlayer = (id: string, name: string) => {
-      const rows = this.ctx.storage.sql
-        .exec<{ elo: number; wins: number; losses: number; draws: number }>(
-          `SELECT elo, wins, losses, draws FROM players WHERE id = ?`,
-          id,
-        )
-        .toArray();
-      if (rows.length > 0) return rows[0];
-      this.ctx.storage.sql.exec(
-        `INSERT INTO players (id, name, avatar_color, elo, wins, losses, draws, updated_at)
-         VALUES (?, ?, '#b33724', 1200, 0, 0, 0, ?)`,
-        id,
-        name,
-        now,
-      );
-      return { elo: 1200, wins: 0, losses: 0, draws: 0 };
-    };
-
-    const red = ensurePlayer(input.redId, input.redName);
-    const black = ensurePlayer(input.blackId, input.blackName);
-
-    const eloRes = calculateEloUpdate(
-      red.elo,
-      black.elo,
-      input.winner,
-      red.wins + red.losses + red.draws,
-      black.wins + black.losses + black.draws,
-    );
-
-    const redWinInc = input.winner === 'red' ? 1 : 0;
-    const redLossInc = input.winner === 'black' ? 1 : 0;
-    const redDrawInc = input.winner === null ? 1 : 0;
-
-    const blackWinInc = input.winner === 'black' ? 1 : 0;
-    const blackLossInc = input.winner === 'red' ? 1 : 0;
-    const blackDrawInc = input.winner === null ? 1 : 0;
+    const redRow = this.ensurePlayerRow(input.redId, input.redName);
+    const blackRow = this.ensurePlayerRow(input.blackId, input.blackName);
+    const redStats = this.getModeStatsFromRow(redRow, gameMode);
+    const blackStats = this.getModeStatsFromRow(blackRow, gameMode);
 
     this.ctx.storage.sql.exec(
-      `UPDATE players
-       SET name = ?, elo = ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ?
-       WHERE id = ?`,
-      input.redName,
-      eloRes.newRedElo,
-      redWinInc,
-      redLossInc,
-      redDrawInc,
-      now,
-      input.redId,
-    );
-
-    this.ctx.storage.sql.exec(
-      `UPDATE players
-       SET name = ?, elo = ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ?
-       WHERE id = ?`,
-      input.blackName,
-      eloRes.newBlackElo,
-      blackWinInc,
-      blackLossInc,
-      blackDrawInc,
-      now,
-      input.blackId,
-    );
-
-    this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO matches (id, room_code, red_name, black_name, winner, reason, moves_count, time_control, reveal_mode, played_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO matches (id, room_code, game_mode, match_type, red_name, black_name, winner, reason, moves_count, time_control, reveal_mode, played_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.matchId,
       input.roomCode,
+      gameMode,
+      matchType,
       input.redName,
       input.blackName,
       input.winner,
@@ -645,14 +1029,131 @@ export class LobbyDO extends DurableObject<Env> {
       now,
     );
 
-    // Credit coins + quest progress to both players
-    this.creditOutcomeToWallet(input.redId, input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss', input.movesCount);
-    this.creditOutcomeToWallet(input.blackId, input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss', input.movesCount);
+    this.creditOutcomeToWallet(
+      input.redId,
+      input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss',
+      input.movesCount,
+    );
+    this.creditOutcomeToWallet(
+      input.blackId,
+      input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss',
+      input.movesCount,
+    );
 
-    // Update tournament standings if this was a tournament match
+    if (matchType === 'casual') {
+      this.ctx.storage.sql.exec(
+        `UPDATE players SET name = ?, normal_games = normal_games + 1, updated_at = ? WHERE id = ?`,
+        input.redName,
+        now,
+        input.redId,
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE players SET name = ?, normal_games = normal_games + 1, updated_at = ? WHERE id = ?`,
+        input.blackName,
+        now,
+        input.blackId,
+      );
+      return {
+        redElo: redStats.elo,
+        blackElo: blackStats.elo,
+        redDelta: 0,
+        blackDelta: 0,
+        eloSummary: {
+          rated: false,
+          reason: 'Phòng Tùy chọn (Casual) không tính điểm Elo.',
+          gameMode,
+          matchType,
+        },
+      };
+    }
+
+    const eloRes = calculateEloUpdate(
+      redStats.elo,
+      blackStats.elo,
+      input.winner,
+      redStats.rankedGames,
+      blackStats.rankedGames,
+    );
+
+    const redWinInc = input.winner === 'red' ? 1 : 0;
+    const redLossInc = input.winner === 'black' ? 1 : 0;
+    const redDrawInc = input.winner === null ? 1 : 0;
+
+    const blackWinInc = input.winner === 'black' ? 1 : 0;
+    const blackLossInc = input.winner === 'red' ? 1 : 0;
+    const blackDrawInc = input.winner === null ? 1 : 0;
+
+    if (gameMode === 'co_tuong') {
+      this.ctx.storage.sql.exec(
+        `UPDATE players
+         SET name = ?, co_tuong_elo = ?, co_tuong_wins = co_tuong_wins + ?, co_tuong_losses = co_tuong_losses + ?, co_tuong_draws = co_tuong_draws + ?, ranked_games_co_tuong = ?, updated_at = ?
+         WHERE id = ?`,
+        input.redName,
+        eloRes.newRedElo,
+        redWinInc,
+        redLossInc,
+        redDrawInc,
+        redStats.rankedGames + 1,
+        now,
+        input.redId,
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE players
+         SET name = ?, co_tuong_elo = ?, co_tuong_wins = co_tuong_wins + ?, co_tuong_losses = co_tuong_losses + ?, co_tuong_draws = co_tuong_draws + ?, ranked_games_co_tuong = ?, updated_at = ?
+         WHERE id = ?`,
+        input.blackName,
+        eloRes.newBlackElo,
+        blackWinInc,
+        blackLossInc,
+        blackDrawInc,
+        blackStats.rankedGames + 1,
+        now,
+        input.blackId,
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        `UPDATE players
+         SET name = ?, elo = ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, ranked_games_co_up = ?, updated_at = ?
+         WHERE id = ?`,
+        input.redName,
+        eloRes.newRedElo,
+        redWinInc,
+        redLossInc,
+        redDrawInc,
+        redStats.rankedGames + 1,
+        now,
+        input.redId,
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE players
+         SET name = ?, elo = ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, ranked_games_co_up = ?, updated_at = ?
+         WHERE id = ?`,
+        input.blackName,
+        eloRes.newBlackElo,
+        blackWinInc,
+        blackLossInc,
+        blackDrawInc,
+        blackStats.rankedGames + 1,
+        now,
+        input.blackId,
+      );
+    }
+
     if (input.tournamentId) {
-      this.updateTournamentStanding(input.tournamentId, input.redId, input.redName, eloRes.newRedElo, input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss');
-      this.updateTournamentStanding(input.tournamentId, input.blackId, input.blackName, eloRes.newBlackElo, input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss');
+      this.updateTournamentStanding(
+        input.tournamentId,
+        input.redId,
+        input.redName,
+        eloRes.newRedElo,
+        input.winner === 'red' ? 'win' : input.winner === null ? 'draw' : 'loss',
+      );
+      this.updateTournamentStanding(
+        input.tournamentId,
+        input.blackId,
+        input.blackName,
+        eloRes.newBlackElo,
+        input.winner === 'black' ? 'win' : input.winner === null ? 'draw' : 'loss',
+      );
     }
 
     return {
@@ -660,6 +1161,39 @@ export class LobbyDO extends DurableObject<Env> {
       blackElo: eloRes.newBlackElo,
       redDelta: eloRes.redDelta,
       blackDelta: eloRes.blackDelta,
+      eloSummary: {
+        rated: true,
+        reason:
+          matchType === 'swiss'
+            ? 'Giải Swiss tính Elo Ranked chính thức.'
+            : 'Trận Ranked tính điểm Elo.',
+        gameMode,
+        matchType,
+        red: {
+          playerId: input.redId,
+          oldElo: eloRes.oldRedElo,
+          newElo: eloRes.newRedElo,
+          delta: eloRes.redDelta,
+          kFactor: eloRes.redK,
+          oldTierId: eloRes.redRankChange.oldTier.id,
+          oldTierName: eloRes.redRankChange.oldTier.name,
+          newTierId: eloRes.redRankChange.newTier.id,
+          newTierName: eloRes.redRankChange.newTier.name,
+          rankDirection: eloRes.redRankChange.direction,
+        },
+        black: {
+          playerId: input.blackId,
+          oldElo: eloRes.oldBlackElo,
+          newElo: eloRes.newBlackElo,
+          delta: eloRes.blackDelta,
+          kFactor: eloRes.blackK,
+          oldTierId: eloRes.blackRankChange.oldTier.id,
+          oldTierName: eloRes.blackRankChange.oldTier.name,
+          newTierId: eloRes.blackRankChange.newTier.id,
+          newTierName: eloRes.blackRankChange.newTier.name,
+          rankDirection: eloRes.blackRankChange.direction,
+        },
+      },
     };
   }
 
@@ -1084,6 +1618,7 @@ export class LobbyDO extends DurableObject<Env> {
         name: string;
         subtitle: string;
         format: string;
+        game_mode: string;
         time_control: string;
         reveal_mode: string;
         prize_coins: number;
@@ -1147,6 +1682,7 @@ export class LobbyDO extends DurableObject<Env> {
         name: t.name,
         subtitle: t.subtitle,
         format: t.format,
+        gameMode: (t.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up') as GameMode,
         timeControl: t.time_control as TimeControlId,
         revealMode: t.reveal_mode as RevealMode,
         prizeCoins: t.prize_coins,
@@ -1164,13 +1700,19 @@ export class LobbyDO extends DurableObject<Env> {
     tournamentId: string,
     player: { id: string; name: string; elo: number },
   ): Promise<TournamentInfo[]> {
+    const tRows = this.ctx.storage.sql
+      .exec<{ game_mode: string }>(`SELECT game_mode FROM tournaments WHERE id = ?`, tournamentId)
+      .toArray();
+    const gm: GameMode = tRows[0]?.game_mode === 'co_tuong' ? 'co_tuong' : 'co_up';
+    const seat = await this.getPlayerModeSeatRating(player.id, gm, player.name);
+
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO tournament_entries (tournament_id, player_id, player_name, elo, points, wins, draws, losses, streak, updated_at)
        VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?)`,
       tournamentId,
       player.id,
       player.name.trim().slice(0, 28) || 'Kỳ Thủ',
-      player.elo || 1200,
+      seat.elo || INITIAL_ELO,
       Date.now(),
     );
     return this.listTournaments(player.id);
@@ -1181,18 +1723,19 @@ export class LobbyDO extends DurableObject<Env> {
     player: { id: string; name: string; elo: number; avatarColor: string },
   ): Promise<{ roomCode: string; paired: boolean }> {
     const tRows = this.ctx.storage.sql
-      .exec<{ time_control: string; reveal_mode: string }>(
-        `SELECT time_control, reveal_mode FROM tournaments WHERE id = ?`,
+      .exec<{ game_mode: string; time_control: string; reveal_mode: string }>(
+        `SELECT game_mode, time_control, reveal_mode FROM tournaments WHERE id = ?`,
         tournamentId,
       )
       .toArray();
     if (tRows.length === 0) throw new Error('Giải đấu không tồn tại.');
 
     await this.joinTournament(tournamentId, player);
+    const gm: GameMode = tRows[0].game_mode === 'co_tuong' ? 'co_tuong' : 'co_up';
     const tc = tRows[0].time_control as TimeControlId;
-    const rm = tRows[0].reveal_mode as RevealMode;
+    const rm = (gm === 'co_tuong' ? 'flip' : tRows[0].reveal_mode) as RevealMode;
+    const seat = await this.getPlayerModeSeatRating(player.id, gm, player.name, player.avatarColor);
 
-    // Look for an open waiting room belonging to this tournament
     const waiting = this.ctx.storage.sql
       .exec<{ code: string }>(
         `SELECT code FROM rooms WHERE tournament_id = ? AND status = 'waiting' AND players_count < 2 ORDER BY updated_at DESC LIMIT 1`,
@@ -1209,7 +1752,9 @@ export class LobbyDO extends DurableObject<Env> {
     await roomStub.initRoom({
       code,
       hostName: player.name,
-      hostElo: player.elo,
+      hostElo: seat.elo,
+      gameMode: gm,
+      matchType: 'swiss',
       timeControl: tc,
       revealMode: rm,
       isPublic: true,
@@ -1218,7 +1763,9 @@ export class LobbyDO extends DurableObject<Env> {
     await this.upsertRoom({
       code,
       hostName: player.name,
-      hostElo: player.elo,
+      hostElo: seat.elo,
+      gameMode: gm,
+      matchType: 'swiss',
       timeControl: tc,
       revealMode: rm,
       isPublic: true,
