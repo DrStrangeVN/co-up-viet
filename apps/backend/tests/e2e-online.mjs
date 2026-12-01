@@ -343,7 +343,7 @@ async function run() {
   const badRoomRes = await fetch(`${BASE_HTTP}/api/rooms/A7K9P2`);
   assert.equal(badRoomRes.status, 404);
 
-  console.log('12. Testing Account Login/PIN verify & Pro/Ad-Free activation...');
+  console.log('12. Testing Account Login/PIN verify, name preservation, change-PIN & Pro/Ad-Free...');
   const acctName = `tester_${Date.now().toString(36)}`;
   const loginRes = await jsonReq('/api/auth/login', 'POST', {
     username: acctName,
@@ -353,12 +353,45 @@ async function run() {
     avatarColor: '#2f66c2',
   });
   assert.equal(loginRes.accountName, acctName);
+  assert.equal(loginRes.created, true);
+
+  // Re-login with guest overwrite payload must NOT clobber existing registered player name
+  const reloginRes = await jsonReq('/api/auth/login', 'POST', {
+    username: acctName,
+    pin: '1234',
+    name: 'Guest Overwrite Should Be Ignored',
+    avatarColor: '#000000',
+  });
+  assert.equal(reloginRes.created, false);
+  assert.equal(reloginRes.profile.name, 'Kỳ Thủ Đỏ');
+
   const badPinRes = await fetch(`${BASE_HTTP}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: acctName, pin: '9999' }),
   });
   assert.equal(badPinRes.status, 401);
+
+  const changePinRes = await jsonReq('/api/auth/change-pin', 'POST', {
+    username: acctName,
+    oldPin: '1234',
+    newPin: '5678',
+  });
+  assert.equal(changePinRes.ok, true);
+
+  const oldPinAfterChange = await fetch(`${BASE_HTTP}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: acctName, pin: '1234' }),
+  });
+  assert.equal(oldPinAfterChange.status, 401);
+
+  const newPinLogin = await jsonReq('/api/auth/login', 'POST', {
+    username: acctName,
+    pin: '5678',
+  });
+  assert.equal(newPinLogin.profile.id, p1Id);
+
   const proRes = await jsonReq('/api/wallet/activate-plan', 'POST', {
     playerId: p1Id,
     plan: 'pro-yearly',
@@ -369,6 +402,10 @@ async function run() {
 
   redWs.close();
   blackWs.close();
+
+  console.log('13. Cleaning up synthetic E2E test records...');
+  const cleaned = await jsonReq('/api/admin/cleanup-e2e', 'POST', {});
+  assert.equal(cleaned.ok, true);
   console.log('ALL BACKEND E2E CHECKS PASSED!');
 }
 

@@ -17,6 +17,17 @@ import {
 } from '@co-up/game-core';
 import { RankBadge } from './RankBadge.js';
 
+export interface LocalMatchRecord {
+  id: string;
+  gameMode: GameMode;
+  opponentLabel: string;
+  playerSide: Side;
+  winner: Side | null;
+  reason: string;
+  movesCount: number;
+  playedAt: number;
+}
+
 interface TournamentViewProps {
   profile: PlayerProfile;
   tournaments: TournamentInfo[];
@@ -34,6 +45,7 @@ interface TournamentViewProps {
     movesCount: number;
     playedAt: number;
   }>;
+  localMatches?: LocalMatchRecord[];
   solvedPuzzles: string[];
   serverStatus: 'unknown' | 'online' | 'offline';
   onChangeLeaderboardMode: (mode: GameMode) => void;
@@ -43,12 +55,29 @@ interface TournamentViewProps {
   onStartPuzzle: (puz: PuzzleDef) => void;
 }
 
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min} phút trước`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs} giờ trước`;
+  return `${Math.floor(hrs / 24)} ngày trước`;
+}
+
+function matchTypeLabel(raw?: string): string {
+  if (raw === 'ranked') return 'Ranked';
+  if (raw === 'tournament') return 'Giải đấu';
+  return 'Tự do';
+}
+
 export const TournamentView: React.FC<TournamentViewProps> = ({
   profile,
   tournaments,
   leaderboard,
   leaderboardMode,
   recentMatches,
+  localMatches = [],
   solvedPuzzles,
   serverStatus,
   onChangeLeaderboardMode,
@@ -362,7 +391,10 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       <div>
                         <strong>#{m.roomCode}</strong> · {m.redName} vs {m.blackName}
                         <div className="hint-note">
-                          {m.winner ? `${sideName(m.winner)} thắng` : 'Hòa'} · {m.movesCount} nước
+                          {GAME_MODE_LABELS[m.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up']} ·{' '}
+                          {matchTypeLabel(m.matchType)} ·{' '}
+                          {m.winner ? `${sideName(m.winner)} thắng` : 'Hòa'} · {m.movesCount} nước ·{' '}
+                          {formatRelativeTime(m.playedAt)}
                         </div>
                       </div>
                       <span className="glass-dot-tag">
@@ -376,6 +408,38 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       </span>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {localMatches.length > 0 && (
+                <div style={{ borderTop: '0.5px solid var(--line)', paddingTop: 12, marginTop: 14 }}>
+                  <h3 style={{ margin: '0 0 8px' }}>Lịch Sử Đấu Bot / Nội Bộ Gần Đây</h3>
+                  <div className="room-list">
+                    {localMatches.map((lm) => {
+                      const won = lm.winner === lm.playerSide;
+                      const draw = lm.winner === null;
+                      return (
+                        <div key={lm.id} className="room-item">
+                          <div>
+                            <strong>{lm.opponentLabel}</strong>
+                            <div className="hint-note">
+                              {GAME_MODE_LABELS[lm.gameMode]} · {lm.movesCount} nước · {lm.reason} ·{' '}
+                              {formatRelativeTime(lm.playedAt)}
+                            </div>
+                          </div>
+                          <span className="glass-dot-tag">
+                            <span
+                              className="dot"
+                              style={{
+                                background: draw ? 'var(--muted)' : won ? 'var(--green)' : 'var(--rose)',
+                              }}
+                            />
+                            {draw ? 'Hòa' : won ? 'Thắng' : 'Thua'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>

@@ -286,6 +286,20 @@ export const apiClient = {
     });
   },
 
+  authChangePin(
+    baseUrl: string,
+    input: {
+      username: string;
+      oldPin: string;
+      newPin: string;
+    },
+  ) {
+    return req<{ ok: boolean; accountName: string }>(baseUrl, '/api/auth/change-pin', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   listTournaments(baseUrl: string, playerId?: string) {
     const q = playerId ? `?playerId=${encodeURIComponent(playerId)}` : '';
     return req<{ tournaments: TournamentInfo[] }>(baseUrl, `/api/tournaments${q}`);

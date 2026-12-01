@@ -230,18 +230,61 @@ export class LobbyDO extends DurableObject<Env> {
     });
   }
 
+  private cleanupSyntheticTestData(): { deletedPlayers: number; deletedMatches: number; deletedTours: number } {
+    const oldIds = ['cup-chop-hoang-hon', 'dau-truong-nhanh-vn', 'giai-an-quan-cao-thu'];
+    let deletedTours = 0;
+    for (const oldId of oldIds) {
+      this.ctx.storage.sql.exec(`DELETE FROM tournament_entries WHERE tournament_id = ?`, oldId);
+      const res = this.ctx.storage.sql.exec(`DELETE FROM tournaments WHERE id = ?`, oldId);
+      deletedTours += res.rowsWritten;
+    }
+
+    const pDel = this.ctx.storage.sql.exec(
+      `DELETE FROM players WHERE id LIKE 'e2e-%' OR id LIKE 'test-%'`,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM player_wallets WHERE player_id LIKE 'e2e-%' OR player_id LIKE 'test-%' OR account_name LIKE 'tester_%'`,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM accounts WHERE player_id LIKE 'e2e-%' OR player_id LIKE 'test-%' OR username LIKE 'tester_%'`,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM tournament_entries WHERE player_id LIKE 'e2e-%' OR player_id LIKE 'test-%'`,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM season_champions WHERE player_id LIKE 'e2e-%' OR player_id LIKE 'test-%'`,
+    );
+    const mDel = this.ctx.storage.sql.exec(
+      `DELETE FROM matches WHERE red_name = 'Kỳ Thủ Đỏ' AND (black_name = 'Kỳ Thủ Đen' OR black_name = 'Kỳ Thủ Tướng')`,
+    );
+
+    // Prune stale 0-game anonymous guest rows older than 24h not bound to any registered account
+    const staleCutoff = Date.now() - 24 * 3600_000;
+    this.ctx.storage.sql.exec(
+      `DELETE FROM players
+       WHERE id LIKE 'p-%'
+         AND updated_at < ?
+         AND (wins + losses + draws + co_tuong_wins + co_tuong_losses + co_tuong_draws + normal_games) = 0
+         AND id NOT IN (SELECT player_id FROM accounts)`,
+      staleCutoff,
+    );
+
+    return {
+      deletedPlayers: pDel.rowsWritten,
+      deletedMatches: mDel.rowsWritten,
+      deletedTours,
+    };
+  }
+
+  async cleanupTestData(): Promise<{ deletedPlayers: number; deletedMatches: number; deletedTours: number }> {
+    return this.cleanupSyntheticTestData();
+  }
+
   private seedTournamentsIfEmpty(): void {
     const oldIds = ['cup-chop-hoang-hon', 'dau-truong-nhanh-vn', 'giai-an-quan-cao-thu'];
     for (const oldId of oldIds) {
-      const entries = this.ctx.storage.sql
-        .exec<{ c: number }>(
-          `SELECT COUNT(*) as c FROM tournament_entries WHERE tournament_id = ?`,
-          oldId,
-        )
-        .one().c;
-      if (entries === 0) {
-        this.ctx.storage.sql.exec(`DELETE FROM tournaments WHERE id = ?`, oldId);
-      }
+      this.ctx.storage.sql.exec(`DELETE FROM tournament_entries WHERE tournament_id = ?`, oldId);
+      this.ctx.storage.sql.exec(`DELETE FROM tournaments WHERE id = ?`, oldId);
     }
 
     const weekAhead = Date.now() + 7 * 24 * 3600_000;
@@ -661,18 +704,38 @@ export class LobbyDO extends DurableObject<Env> {
       mode === 'co_tuong'
         ? `ORDER BY co_tuong_elo DESC, co_tuong_wins DESC, updated_at DESC`
         : `ORDER BY elo DESC, wins DESC, updated_at DESC`;
+    const activeCond =
+      mode === 'co_tuong'
+        ? `(ranked_games_co_tuong > 0 OR co_tuong_wins + co_tuong_losses + co_tuong_draws > 0 OR id IN (SELECT player_id FROM accounts))`
+        : `(ranked_games_co_up > 0 OR wins + losses + draws > 0 OR id IN (SELECT player_id FROM accounts))`;
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
 
-    const rows = this.ctx.storage.sql
+    let rows = this.ctx.storage.sql
       .exec<PlayerSqlRow>(
         `SELECT id, name, avatar_color, elo, wins, losses, draws,
                 co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
                 ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
          FROM players
+         WHERE ${activeCond}
          ${orderSql}
          LIMIT ?`,
-        Math.min(Math.max(limit, 1), 100),
+        safeLimit,
       )
       .toArray();
+
+    if (rows.length === 0) {
+      rows = this.ctx.storage.sql
+        .exec<PlayerSqlRow>(
+          `SELECT id, name, avatar_color, elo, wins, losses, draws,
+                  co_tuong_elo, co_tuong_wins, co_tuong_losses, co_tuong_draws,
+                  ranked_games_co_up, ranked_games_co_tuong, normal_games, updated_at
+           FROM players
+           ${orderSql}
+           LIMIT ?`,
+          safeLimit,
+        )
+        .toArray();
+    }
 
     const champions = await this.listSeasonChampions(mode);
     const champByPlayer = new Map<string, string>();
@@ -1398,6 +1461,27 @@ export class LobbyDO extends DurableObject<Env> {
     return this.formatWalletRow(this.ensureWalletRow(playerId));
   }
 
+  private normalizeAccountUsername(raw: string): string {
+    const cleanUser = raw.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 24);
+    if (cleanUser.length < 3) {
+      throw new Error('Tên đăng nhập cần tối thiểu 3 ký tự (chữ/số).');
+    }
+    return cleanUser;
+  }
+
+  private async hashAccountPin(cleanUser: string, pin: string, label = 'Mã PIN'): Promise<string> {
+    const cleanPin = pin.trim();
+    if (cleanPin.length < 4 || cleanPin.length > 16) {
+      throw new Error(`${label} cần từ 4 đến 16 ký tự.`);
+    }
+    const hashBytes = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`coup:${cleanUser}:${cleanPin}`)),
+    );
+    return Array.from(hashBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
   async loginAccount(input: {
     username: string;
     pin: string;
@@ -1405,21 +1489,8 @@ export class LobbyDO extends DurableObject<Env> {
     name?: string;
     avatarColor?: string;
   }): Promise<{ profile: PlayerProfile; wallet: WalletState; accountName: string; created: boolean }> {
-    const cleanUser = input.username.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 24);
-    if (cleanUser.length < 3) {
-      throw new Error('Tên đăng nhập cần tối thiểu 3 ký tự (chữ/số).');
-    }
-    const cleanPin = input.pin.trim();
-    if (cleanPin.length < 4 || cleanPin.length > 16) {
-      throw new Error('Mã PIN cần từ 4 đến 16 ký tự.');
-    }
-
-    const hashBytes = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`coup:${cleanUser}:${cleanPin}`)),
-    );
-    const pinHash = Array.from(hashBytes)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    const cleanUser = this.normalizeAccountUsername(input.username);
+    const pinHash = await this.hashAccountPin(cleanUser, input.pin);
 
     const existing = this.ctx.storage.sql
       .exec<{ username: string; pin_hash: string; player_id: string }>(
@@ -1437,7 +1508,13 @@ export class LobbyDO extends DurableObject<Env> {
       playerId = existing[0].player_id;
     } else {
       created = true;
-      playerId = input.currentPlayerId?.trim() || `acct-${cleanUser}`;
+      const requestedId = input.currentPlayerId?.trim();
+      const idAlreadyBound = requestedId
+        ? this.ctx.storage.sql
+            .exec<{ username: string }>(`SELECT username FROM accounts WHERE player_id = ?`, requestedId)
+            .toArray().length > 0
+        : false;
+      playerId = requestedId && !idAlreadyBound ? requestedId : `acct-${cleanUser}`;
       this.ctx.storage.sql.exec(
         `INSERT INTO accounts (username, pin_hash, player_id, created_at) VALUES (?, ?, ?, ?)`,
         cleanUser,
@@ -1447,11 +1524,19 @@ export class LobbyDO extends DurableObject<Env> {
       );
     }
 
-    const profile = await this.upsertProfile({
-      id: playerId,
-      name: (input.name ?? cleanUser).trim().slice(0, 28) || cleanUser,
-      avatarColor: input.avatarColor ?? '#2f66c2',
-    });
+    const existingPlayerRow = this.ctx.storage.sql
+      .exec<{ id: string }>(`SELECT id FROM players WHERE id = ?`, playerId)
+      .toArray();
+
+    const profile =
+      created || existingPlayerRow.length === 0
+        ? await this.upsertProfile({
+            id: playerId,
+            name: (input.name ?? cleanUser).trim().slice(0, 28) || cleanUser,
+            avatarColor: input.avatarColor ?? '#2f66c2',
+          })
+        : await this.getPlayerProfile(playerId);
+
     this.ensureWalletRow(playerId);
     this.ctx.storage.sql.exec(
       `UPDATE player_wallets SET account_name = ?, updated_at = ? WHERE player_id = ?`,
@@ -1461,6 +1546,36 @@ export class LobbyDO extends DurableObject<Env> {
     );
     const wallet = await this.getWallet(playerId);
     return { profile, wallet, accountName: cleanUser, created };
+  }
+
+  async changeAccountPin(input: {
+    username: string;
+    oldPin: string;
+    newPin: string;
+  }): Promise<{ ok: true; accountName: string }> {
+    const cleanUser = this.normalizeAccountUsername(input.username);
+    const oldHash = await this.hashAccountPin(cleanUser, input.oldPin, 'Mã PIN hiện tại');
+    const newHash = await this.hashAccountPin(cleanUser, input.newPin, 'Mã PIN mới');
+
+    const existing = this.ctx.storage.sql
+      .exec<{ username: string; pin_hash: string }>(
+        `SELECT username, pin_hash FROM accounts WHERE username = ?`,
+        cleanUser,
+      )
+      .toArray();
+    if (existing.length === 0) {
+      throw new Error('Không tìm thấy tài khoản.');
+    }
+    if (existing[0].pin_hash !== oldHash) {
+      throw new Error('Mã PIN hiện tại không đúng.');
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE accounts SET pin_hash = ? WHERE username = ?`,
+      newHash,
+      cleanUser,
+    );
+    return { ok: true, accountName: cleanUser };
   }
 
   async claimQuest(playerId: string, questId: string): Promise<WalletState> {

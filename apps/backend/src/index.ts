@@ -341,6 +341,34 @@ app.post('/api/auth/login', async (c) => {
   }
 });
 
+app.post('/api/auth/change-pin', async (c) => {
+  const body = (await c.req.json()) as {
+    username?: string;
+    oldPin?: string;
+    newPin?: string;
+  };
+  if (!body.username || !body.oldPin || !body.newPin) {
+    return c.json({ error: 'Cần nhập tài khoản, mã PIN cũ và mã PIN mới.' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.changeAccountPin({
+      username: body.username,
+      oldPin: body.oldPin,
+      newPin: body.newPin,
+    });
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Đổi mã PIN thất bại.' }, 400);
+  }
+});
+
+app.post('/api/admin/cleanup-e2e', async (c) => {
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const cleaned = await lobby.cleanupTestData();
+  return c.json({ ok: true, ...cleaned });
+});
+
 /* ================= Tournaments ================= */
 
 app.get('/api/tournaments', async (c) => {

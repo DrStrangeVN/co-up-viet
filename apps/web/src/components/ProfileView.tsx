@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   NORMAL_GAMES_FOR_RANKED,
   RANK_TIERS,
@@ -14,6 +14,7 @@ import { AvatarWithFrame, RankBadge } from './RankBadge.js';
 interface ProfileViewProps {
   profile: PlayerProfile;
   wallet: WalletState;
+  avatarColors: readonly string[];
   serverUrl: string;
   serverStatus: 'unknown' | 'online' | 'offline';
   serverLatencyMs: number | null;
@@ -24,7 +25,10 @@ interface ProfileViewProps {
   showEvalBar: boolean;
   muted: boolean;
   onChangeName: (name: string) => void;
+  onChangeAvatarColor: (color: string) => void;
   onLoginAccount: (username: string, pin: string) => Promise<void>;
+  onChangePin: (username: string, oldPin: string, newPin: string) => Promise<boolean>;
+  onLogoutAccount: () => void;
   onSaveServerUrl: (url: string) => Promise<void>;
   onChangeBoardView: (v: '2d' | '3d') => void;
   onChangeColorMode: (m: 'auto' | 'light' | 'dark') => void;
@@ -46,6 +50,7 @@ const GLASS_PRESETS = [
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   wallet,
+  avatarColors,
   serverUrl,
   serverStatus,
   serverLatencyMs,
@@ -56,7 +61,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   showEvalBar,
   muted,
   onChangeName,
+  onChangeAvatarColor,
   onLoginAccount,
+  onChangePin,
+  onLogoutAccount,
   onSaveServerUrl,
   onChangeBoardView,
   onChangeColorMode,
@@ -71,9 +79,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [urlDraft, setUrlDraft] = useState(serverUrl);
   const [usernameDraft, setUsernameDraft] = useState(wallet.accountName ?? '');
   const [pinDraft, setPinDraft] = useState('');
+  const [oldPinDraft, setOldPinDraft] = useState('');
+  const [newPinDraft, setNewPinDraft] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [showChangePin, setShowChangePin] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [serverChecking, setServerChecking] = useState(false);
   const [serverMsg, setServerMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNameDraft(profile.name);
+  }, [profile.name]);
+
+  useEffect(() => {
+    setUsernameDraft(wallet.accountName ?? '');
+    if (!wallet.accountName) setShowChangePin(false);
+  }, [wallet.accountName]);
+
+  useEffect(() => {
+    setUrlDraft(serverUrl);
+  }, [serverUrl]);
 
   const coUp = profile.ratings?.co_up ?? {
     elo: profile.elo,
@@ -217,10 +242,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        <label className="field-label">
+        <label className="field-label" htmlFor="profile-display-name">
           Đổi tên hiển thị
           <div style={{ display: 'flex', gap: 8 }}>
             <input
+              id="profile-display-name"
+              name="displayName"
               className="glass-input input-box"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
@@ -236,13 +263,69 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </label>
 
+        <div className="field-label">
+          <span>Màu đại diện kỳ thủ</span>
+          <div className="avatar-color-row">
+            {avatarColors.map((col) => {
+              const active = profile.avatarColor.toLowerCase() === col.toLowerCase();
+              return (
+                <button
+                  key={col}
+                  type="button"
+                  className={`avatar-swatch ${active ? 'active' : ''}`}
+                  style={{ background: col }}
+                  aria-label={`Chọn màu đại diện ${col}`}
+                  aria-pressed={active}
+                  onClick={() => onChangeAvatarColor(col)}
+                />
+              );
+            })}
+          </div>
+        </div>
+
         <div style={{ borderTop: '0.5px solid var(--line)', paddingTop: 12, marginTop: 4 }}>
-          <h3 style={{ margin: '0 0 6px' }}>Đăng Nhập & Đồng Bộ Tài Khoản</h3>
+          <div className="section-head" style={{ marginBottom: 6 }}>
+            <h3 style={{ margin: 0 }}>Đăng Nhập & Đồng Bộ Tài Khoản</h3>
+            {wallet.accountName && (
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="glass-btn slim"
+                  onClick={() => setShowChangePin((v) => !v)}
+                >
+                  {showChangePin ? 'Ẩn đổi PIN' : 'Đổi mã PIN'}
+                </button>
+                <button
+                  type="button"
+                  className="glass-btn slim"
+                  onClick={onLogoutAccount}
+                >
+                  Đăng xuất
+                </button>
+              </div>
+            )}
+          </div>
           <p className="hint-note" style={{ marginBottom: 8 }}>
             Gắn Elo, Gói Pro, Xu/Ngọc và vật phẩm đã mua vào tài khoản cố định để đồng bộ giữa macOS, iOS, Android và Web.
           </p>
-          <div className="stack-gap" style={{ gap: 8 }}>
+          <form
+            className="stack-gap"
+            style={{ gap: 8 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setAuthBusy(true);
+              try {
+                await onLoginAccount(usernameDraft, pinDraft);
+                setPinDraft('');
+              } finally {
+                setAuthBusy(false);
+              }
+            }}
+          >
             <input
+              id="auth-username"
+              name="username"
+              autoComplete="username"
               className="glass-input input-box"
               value={usernameDraft}
               placeholder="Tên tài khoản (từ 3 ký tự)…"
@@ -250,6 +333,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             />
             <div style={{ display: 'flex', gap: 8 }}>
               <input
+                id="auth-pin"
+                name="pin"
+                autoComplete="current-password"
                 className="glass-input input-box"
                 type="password"
                 value={pinDraft}
@@ -257,23 +343,63 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onChange={(e) => setPinDraft(e.target.value)}
               />
               <button
-                type="button"
+                type="submit"
                 className="glass-cta"
                 disabled={authBusy}
-                onClick={async () => {
-                  setAuthBusy(true);
-                  try {
-                    await onLoginAccount(usernameDraft, pinDraft);
-                    setPinDraft('');
-                  } finally {
-                    setAuthBusy(false);
-                  }
-                }}
               >
-                {authBusy ? 'Đang xử lý…' : 'Đăng nhập / Tạo'}
+                {authBusy ? 'Đang xử lý…' : wallet.accountName ? 'Chuyển / Tạo mới' : 'Đăng nhập / Tạo'}
               </button>
             </div>
-          </div>
+          </form>
+
+          {wallet.accountName && showChangePin && (
+            <form
+              className="stack-gap"
+              style={{ gap: 8, marginTop: 10, paddingTop: 10, borderTop: '0.5px dashed var(--line)' }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPinBusy(true);
+                try {
+                  const ok = await onChangePin(wallet.accountName!, oldPinDraft, newPinDraft);
+                  if (ok) {
+                    setOldPinDraft('');
+                    setNewPinDraft('');
+                    setShowChangePin(false);
+                  }
+                } finally {
+                  setPinBusy(false);
+                }
+              }}
+            >
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  id="pin-old"
+                  name="oldPin"
+                  type="password"
+                  autoComplete="current-password"
+                  className="glass-input input-box"
+                  style={{ flex: 1, minWidth: 130 }}
+                  value={oldPinDraft}
+                  placeholder="PIN hiện tại…"
+                  onChange={(e) => setOldPinDraft(e.target.value)}
+                />
+                <input
+                  id="pin-new"
+                  name="newPin"
+                  type="password"
+                  autoComplete="new-password"
+                  className="glass-input input-box"
+                  style={{ flex: 1, minWidth: 130 }}
+                  value={newPinDraft}
+                  placeholder="PIN mới (4–16 ký tự)…"
+                  onChange={(e) => setNewPinDraft(e.target.value)}
+                />
+                <button type="submit" className="glass-cta" disabled={pinBusy}>
+                  {pinBusy ? 'Đang lưu…' : 'Cập nhật PIN'}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </section>
 
@@ -285,6 +411,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <span className="hint-note">Độ trong suốt kính ({Math.round(glassTr * 100)}%)</span>
           </div>
           <input
+            id="pref-glass-tr"
+            name="glassTransparency"
             type="range"
             min={0}
             max={100}
@@ -307,9 +435,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        <label className="field-label">
+        <label className="field-label" htmlFor="pref-board-skin">
           Mặt bàn cờ
           <select
+            id="pref-board-skin"
+            name="boardSkin"
             className="glass-input input-box"
             value={wallet.equipped.boardSkin}
             onChange={(e) => {
@@ -335,9 +465,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </select>
         </label>
 
-        <label className="field-label">
+        <label className="field-label" htmlFor="pref-board-view">
           Góc nhìn bàn cờ
           <select
+            id="pref-board-view"
+            name="boardView"
             className="glass-input input-box"
             value={boardView}
             onChange={(e) => onChangeBoardView(e.target.value as '2d' | '3d')}
@@ -347,9 +479,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </select>
         </label>
 
-        <label className="field-label">
+        <label className="field-label" htmlFor="pref-color-mode">
           Chế độ sáng / tối
           <select
+            id="pref-color-mode"
+            name="colorMode"
             className="glass-input input-box"
             value={colorMode}
             onChange={(e) => onChangeColorMode(e.target.value as 'auto' | 'light' | 'dark')}
@@ -360,8 +494,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </select>
         </label>
 
-        <label className="check-row">
+        <label className="check-row" htmlFor="pref-show-eval">
           <input
+            id="pref-show-eval"
+            name="showEvalBar"
             type="checkbox"
             checked={showEvalBar}
             onChange={(e) => onToggleEvalBar(e.target.checked)}
@@ -369,8 +505,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           Hiện thanh đánh giá thế trận (chỉ Bot / Phân tích)
         </label>
 
-        <label className="check-row">
+        <label className="check-row" htmlFor="pref-show-vi-sub">
           <input
+            id="pref-show-vi-sub"
+            name="showViSub"
             type="checkbox"
             checked={showViSub}
             onChange={(e) => onToggleViSub(e.target.checked)}
@@ -378,8 +516,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           Hiện chữ chú thích tiếng Việt nhỏ dưới chữ Hán
         </label>
 
-        <label className="check-row">
+        <label className="check-row" htmlFor="pref-sound-enabled">
           <input
+            id="pref-sound-enabled"
+            name="soundEnabled"
             type="checkbox"
             checked={!muted}
             onChange={(e) => onToggleMuted(!e.target.checked)}
@@ -388,9 +528,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </label>
 
         <div style={{ borderTop: '0.5px solid var(--line)', paddingTop: 12, marginTop: 4 }}>
-          <label className="field-label">
+          <label className="field-label" htmlFor="pref-server-url">
             Máy chủ Cloudflare Workers
             <input
+              id="pref-server-url"
+              name="serverUrl"
               className="glass-input input-box"
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}

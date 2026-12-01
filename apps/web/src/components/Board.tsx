@@ -37,6 +37,8 @@ interface BoardProps {
   onSquareTap: (r: number, c: number) => void;
   onNewOrRematch?: () => void;
   winActionLabel?: string;
+  isReplaying?: boolean;
+  onExitReplay?: () => void;
 }
 
 const BOARD_SKIN_COLORS: Record<
@@ -100,6 +102,8 @@ export const Board: React.FC<BoardProps> = memo(
     onSquareTap,
     onNewOrRematch,
     winActionLabel = 'Chơi ván mới',
+    isReplaying = false,
+    onExitReplay,
   }) => {
     const wrapRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -414,6 +418,17 @@ export const Board: React.FC<BoardProps> = memo(
                 <span className="dot" />
                 <span>CHIẾU! ({sideName(checkSide)})</span>
               </div>
+            )}
+
+            {isReplaying && !game.over && (
+              <button
+                type="button"
+                className="replay-stage-badge glass-btn"
+                onClick={() => onExitReplay?.()}
+              >
+                <span className="dot" style={{ background: 'var(--amber)' }} />
+                <span>Đang xem lại nước cũ · Về hiện tại</span>
+              </button>
             )}
 
             {game.over && (

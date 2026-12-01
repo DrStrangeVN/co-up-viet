@@ -68,7 +68,7 @@ import { ProfileView } from './components/ProfileView.js';
 import { AvatarWithFrame, RankBadge } from './components/RankBadge.js';
 import { ReplayBar } from './components/ReplayBar.js';
 import { SidePanel } from './components/SidePanel.js';
-import { TournamentView } from './components/TournamentView.js';
+import { TournamentView, type LocalMatchRecord } from './components/TournamentView.js';
 import { VaultView } from './components/VaultView.js';
 import { computeBotMoveAsync } from './ai/aiClient.js';
 import { sfx } from './audio/sfx.js';
@@ -85,6 +85,8 @@ const PROFILE_KEY = 'coup_profile_v1';
 const PREFS_KEY = 'coup_prefs_v2';
 const PUZZLE_DONE_KEY = 'coup_puzzles_done_v1';
 const WALLET_KEY = 'coup_wallet_v2';
+const LOCAL_GAME_KEY = 'coup_saved_local_game_v1';
+const LOCAL_MATCHES_KEY = 'coup_local_matches_v1';
 
 const AVATAR_COLORS = ['#2f66c2', '#248a5e', '#b36d2b', '#bf4b60', '#5e56b0'];
 const QUICK_CHATS = [
@@ -159,15 +161,9 @@ function loadPrefs(): StoredPrefs {
   return DEFAULT_PREFS;
 }
 
-function loadOrCreateProfile(): PlayerProfile {
-  try {
-    const raw = localStorage.getItem(PROFILE_KEY);
-    if (raw) return JSON.parse(raw) as PlayerProfile;
-  } catch {
-    // ignore
-  }
+function createGuestProfile(): PlayerProfile {
   const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-  const profile: PlayerProfile = {
+  return {
     id: `p-${Date.now().toString(36)}-${suffix}`,
     name: `Kỳ Thủ ${suffix}`,
     avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
@@ -176,12 +172,67 @@ function loadOrCreateProfile(): PlayerProfile {
     losses: 0,
     draws: 0,
   };
+}
+
+function loadOrCreateProfile(): PlayerProfile {
+  try {
+    const raw = localStorage.getItem(PROFILE_KEY);
+    if (raw) return JSON.parse(raw) as PlayerProfile;
+  } catch {
+    // ignore
+  }
+  const profile = createGuestProfile();
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   } catch {
     // ignore
   }
   return profile;
+}
+
+interface SavedLocalSession {
+  playMode: 'bot' | 'hotseat';
+  gameMode: GameMode;
+  botLevel: BotLevel;
+  revealMode: RevealMode;
+  humanSide: Side;
+  game: GameState;
+}
+
+function loadSavedLocalGame(): SavedLocalSession | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_GAME_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedLocalSession;
+    if (
+      parsed &&
+      (parsed.playMode === 'bot' || parsed.playMode === 'hotseat') &&
+      parsed.game &&
+      !parsed.game.over &&
+      Array.isArray(parsed.game.pieces) &&
+      parsed.game.pieces.length === 32 &&
+      Array.isArray(parsed.game.log) &&
+      parsed.game.log.length > 0
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function loadLocalMatches(): LocalMatchRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_MATCHES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.slice(0, 15) as LocalMatchRecord[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
 }
 
 function defaultWallet(playerId: string): WalletState {
@@ -235,13 +286,16 @@ function formatClock(ms: number): string {
 
 export const App: React.FC = () => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
+  const savedLocal = useMemo(() => loadSavedLocalGame(), []);
   const [navTab, setNavTab] = useState<NavTab>('play');
-  const [playMode, setPlayMode] = useState<PlayMode>('bot');
-  const [gameMode, setGameMode] = useState<GameMode>(initialPrefs.gameMode ?? 'co_up');
-  const [botLevel, setBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
-  const [revealMode, setRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
-  const [humanSide, setHumanSide] = useState<Side>('red');
-  const [flipped, setFlipped] = useState(false);
+  const [playMode, setPlayMode] = useState<PlayMode>(savedLocal?.playMode ?? 'bot');
+  const [gameMode, setGameMode] = useState<GameMode>(savedLocal?.gameMode ?? initialPrefs.gameMode ?? 'co_up');
+  const [botLevel, setBotLevel] = useState<BotLevel>(savedLocal?.botLevel ?? initialPrefs.botLevel);
+  const [revealMode, setRevealMode] = useState<RevealMode>(savedLocal?.revealMode ?? initialPrefs.revealMode);
+  const [humanSide, setHumanSide] = useState<Side>(savedLocal?.humanSide ?? 'red');
+  const [flipped, setFlipped] = useState(() =>
+    savedLocal ? savedLocal.playMode === 'bot' && savedLocal.humanSide === 'black' : false,
+  );
 
   // Liquid Glass Studio UI state
   const [boardView, setBoardView] = useState<BoardViewMode>(initialPrefs.boardView);
@@ -265,6 +319,7 @@ export const App: React.FC = () => {
 
   // Local Game + Snapshots for Replay Scrubber
   const [localGame, setLocalGame] = useState<GameState>(() =>
+    savedLocal?.game ??
     createInitialGameState(
       initialPrefs.gameMode === 'co_tuong' ? 'flip' : initialPrefs.revealMode,
       undefined,
@@ -272,6 +327,7 @@ export const App: React.FC = () => {
       initialPrefs.gameMode ?? 'co_up',
     ),
   );
+  const [localMatches, setLocalMatches] = useState<LocalMatchRecord[]>(() => loadLocalMatches());
   const [undoStack, setUndoStack] = useState<GameState[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [legalMoves, setLegalMoves] = useState<MoveCandidate[]>([]);
@@ -496,6 +552,71 @@ export const App: React.FC = () => {
     if (navTab === 'lobby') void refreshLobbyRooms();
   }, [navTab, leaderboardMode, refreshCompeteData, refreshLobbyRooms]);
 
+  // Realtime Lobby WebSocket updates while browsing Sảnh
+  useEffect(() => {
+    if (navTab !== 'lobby' || serverStatus === 'offline') return;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(toWsUrl(serverUrl, '/ws/lobby'));
+      ws.onmessage = (ev) => {
+        if (closed) return;
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string; rooms?: PublicRoomSummary[] };
+          if (msg.type === 'lobby_rooms' && Array.isArray(msg.rooms)) {
+            setPublicRooms(msg.rooms);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+    } catch {
+      // fallback HTTP refresh already active
+    }
+    return () => {
+      closed = true;
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [navTab, serverUrl, serverStatus]);
+
+  // Persist unfinished local Bot/Hotseat game across reload
+  useEffect(() => {
+    try {
+      if ((playMode === 'bot' || playMode === 'hotseat') && !localGame.over && localGame.log.length > 0) {
+        const snapshot: SavedLocalSession = {
+          playMode,
+          gameMode,
+          botLevel,
+          revealMode,
+          humanSide,
+          game: localGame,
+        };
+        localStorage.setItem(LOCAL_GAME_KEY, JSON.stringify(snapshot));
+      } else {
+        localStorage.removeItem(LOCAL_GAME_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [playMode, gameMode, botLevel, revealMode, humanSide, localGame]);
+
+  // Close topmost overlay/popover on Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmNewGameModal) setConfirmNewGameModal(false);
+      else if (setupOpen) setSetupOpen(false);
+      else if (mobileSheetOpen) setMobileSheetOpen(false);
+      else if (glassPopoverOpen) setGlassPopoverOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmNewGameModal, setupOpen, mobileSheetOpen, glassPopoverOpen]);
+
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'playing' || onlineRoom.game.over) return;
     const iv = setInterval(() => setClockNow(Date.now()), 250);
@@ -599,6 +720,11 @@ export const App: React.FC = () => {
       setPuzzleStep(0);
       setPuzzleSolvedThisRun(false);
       setFlipped(nextMode === 'bot' && nextSide === 'black');
+      try {
+        localStorage.removeItem(LOCAL_GAME_KEY);
+      } catch {
+        // ignore
+      }
       sfx.start();
     },
     [playMode, revealMode, humanSide, botLevel, gameMode],
@@ -869,6 +995,26 @@ export const App: React.FC = () => {
             flips,
             `local-${res.state.log.length}-${res.state.winReason}`,
           );
+          const rec: LocalMatchRecord = {
+            id: `lm-${Date.now().toString(36)}`,
+            gameMode: res.state.gameMode ?? gameMode,
+            opponentLabel:
+              playMode === 'bot' ? `AI ${BOT_LEVEL_LABELS[botLevel]}` : '2 Người tại chỗ',
+            playerSide: playMode === 'bot' ? humanSide : 'red',
+            winner: res.state.winner,
+            reason: res.state.winReason || 'Kết thúc ván',
+            movesCount: res.state.log.length,
+            playedAt: Date.now(),
+          };
+          setLocalMatches((prev) => {
+            const next = [rec, ...prev].slice(0, 15);
+            try {
+              localStorage.setItem(LOCAL_MATCHES_KEY, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
         }
       } else if (res.record.isCheck) {
         sfx.check();
@@ -939,6 +1085,8 @@ export const App: React.FC = () => {
     },
     [
       playMode,
+      gameMode,
+      botLevel,
       localGame,
       humanSide,
       activePuzzle,
@@ -1035,87 +1183,121 @@ export const App: React.FC = () => {
     puzzleSolvedThisRun,
   ]);
 
-  const handleSquareTap = (r: number, c: number) => {
-    if (isReplaying) {
-      setViewPly(null);
-      return;
-    }
-    if (liveGame.over) return;
-    if (playMode === 'bot' && (botThinking || liveGame.turn !== humanSide)) return;
-    if (playMode === 'puzzle' && (botThinking || liveGame.turn !== activePuzzle.turn)) return;
-    if (playMode === 'online') {
-      if (!onlineRoom || onlineRoom.status !== 'playing') return;
-      if (onlineRoom.yourSeat !== liveGame.turn) return;
-    }
+  const handleSquareTap = useCallback(
+    (r: number, c: number) => {
+      if (isReplaying) {
+        setViewPly(null);
+        return;
+      }
+      if (liveGame.over) return;
+      if (playMode === 'bot' && (botThinking || liveGame.turn !== humanSide)) return;
+      if (playMode === 'puzzle' && (botThinking || liveGame.turn !== activePuzzle.turn)) return;
+      if (playMode === 'online') {
+        if (!onlineRoom || onlineRoom.status !== 'playing') return;
+        if (onlineRoom.yourSeat !== liveGame.turn) return;
+      }
 
-    const tapped = liveGame.pieces.find((p) => !p.captured && p.row === r && p.col === c) ?? null;
+      const tapped = liveGame.pieces.find((p) => !p.captured && p.row === r && p.col === c) ?? null;
 
-    if (hintMove && hintMove.toR === r && hintMove.toC === c) {
-      const hintPiece = liveGame.pieces.find(
-        (p) =>
-          !p.captured &&
-          p.row === hintMove.fromR &&
-          p.col === hintMove.fromC &&
-          p.side === liveGame.turn,
-      );
-      if (hintPiece) {
-        const hintLegal = legalMovesForPiece(hintPiece, liveGame.pieces).find(
-          (m) => m.r === r && m.c === c,
+      if (hintMove && hintMove.toR === r && hintMove.toC === c) {
+        const hintPiece = liveGame.pieces.find(
+          (p) =>
+            !p.captured &&
+            p.row === hintMove.fromR &&
+            p.col === hintMove.fromC &&
+            p.side === liveGame.turn,
         );
-        if (hintLegal) {
-          const warnText = previewMoveOutcomeWarning(liveGame, hintPiece.id, hintLegal);
-          if (warnText) {
-            setPendingDrawMove({
-              fromR: hintPiece.row,
-              fromC: hintPiece.col,
-              toR: r,
-              toC: c,
-              reasonText: warnText,
-            });
+        if (hintPiece) {
+          const hintLegal = legalMovesForPiece(hintPiece, liveGame.pieces).find(
+            (m) => m.r === r && m.c === c,
+          );
+          if (hintLegal) {
+            const warnText = previewMoveOutcomeWarning(liveGame, hintPiece.id, hintLegal);
+            if (warnText) {
+              setPendingDrawMove({
+                fromR: hintPiece.row,
+                fromC: hintPiece.col,
+                toR: r,
+                toC: c,
+                reasonText: warnText,
+              });
+              return;
+            }
+            executeMove(hintPiece.row, hintPiece.col, r, c);
             return;
           }
-          executeMove(hintPiece.row, hintPiece.col, r, c);
-          return;
         }
       }
-    }
 
-    if (selectedId !== null) {
-      const targetMove = legalMoves.find((m) => m.r === r && m.c === c);
-      if (targetMove) {
-        const selPiece = liveGame.pieces.find((p) => p.id === selectedId);
-        if (selPiece) {
-          const warnText = previewMoveOutcomeWarning(liveGame, selPiece.id, targetMove);
-          if (warnText) {
-            setPendingDrawMove({
-              fromR: selPiece.row,
-              fromC: selPiece.col,
-              toR: r,
-              toC: c,
-              reasonText: warnText,
-            });
+      if (selectedId !== null) {
+        const targetMove = legalMoves.find((m) => m.r === r && m.c === c);
+        if (targetMove) {
+          const selPiece = liveGame.pieces.find((p) => p.id === selectedId);
+          if (selPiece) {
+            const warnText = previewMoveOutcomeWarning(liveGame, selPiece.id, targetMove);
+            if (warnText) {
+              setPendingDrawMove({
+                fromR: selPiece.row,
+                fromC: selPiece.col,
+                toR: r,
+                toC: c,
+                reasonText: warnText,
+              });
+              return;
+            }
+            executeMove(selPiece.row, selPiece.col, r, c);
             return;
           }
-          executeMove(selPiece.row, selPiece.col, r, c);
-          return;
         }
       }
-    }
 
-    if (tapped && tapped.side === liveGame.turn) {
-      if (tapped.id === selectedId) {
+      if (tapped && tapped.side === liveGame.turn) {
+        if (tapped.id === selectedId) {
+          setSelectedId(null);
+          setLegalMoves([]);
+        } else {
+          setSelectedId(tapped.id);
+          setLegalMoves(legalMovesForPiece(tapped, liveGame.pieces, liveGame.gameMode ?? 'co_up'));
+          triggerHaptic('light');
+        }
+      } else {
         setSelectedId(null);
         setLegalMoves([]);
-      } else {
-        setSelectedId(tapped.id);
-        setLegalMoves(legalMovesForPiece(tapped, liveGame.pieces, liveGame.gameMode ?? 'co_up'));
-        triggerHaptic('light');
       }
+    },
+    [
+      isReplaying,
+      liveGame,
+      playMode,
+      botThinking,
+      humanSide,
+      activePuzzle.turn,
+      onlineRoom,
+      hintMove,
+      selectedId,
+      legalMoves,
+      executeMove,
+    ],
+  );
+
+  const handleConfirmDrawWarn = useCallback(() => {
+    if (!pendingDrawMove) return;
+    const mv = pendingDrawMove;
+    setPendingDrawMove(null);
+    executeMove(mv.fromR, mv.fromC, mv.toR, mv.toC);
+  }, [pendingDrawMove, executeMove]);
+
+  const handleCancelDrawWarn = useCallback(() => setPendingDrawMove(null), []);
+  const handleExitReplay = useCallback(() => setViewPly(null), []);
+  const handleBoardNewOrRematch = useCallback(() => {
+    if (playMode === 'online') {
+      roomWsRef.current?.send(JSON.stringify({ type: 'rematch' }));
+    } else if (playMode === 'puzzle') {
+      startPuzzle(activePuzzle);
     } else {
-      setSelectedId(null);
-      setLegalMoves([]);
+      startNewLocalGame(playMode);
     }
-  };
+  }, [playMode, activePuzzle, startPuzzle, startNewLocalGame]);
 
   const handleHint = async () => {
     if (playMode === 'online' || liveGame.over) return;
@@ -1483,6 +1665,31 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleChangePin = async (
+    username: string,
+    oldPin: string,
+    newPin: string,
+  ): Promise<boolean> => {
+    try {
+      await apiClient.authChangePin(serverUrl, { username, oldPin, newPin });
+      showToast(`Đã cập nhật mã PIN mới cho @${username}.`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không đổi được mã PIN.');
+      return false;
+    }
+  };
+
+  const handleLogoutAccount = () => {
+    const guest = createGuestProfile();
+    const guestWallet = defaultWallet(guest.id);
+    setProfile(guest);
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(guest));
+    saveWalletLocal(guestWallet);
+    void syncWithBackend(serverUrl, guest).catch(() => {});
+    showToast('Đã đăng xuất tài khoản. Chuyển sang hồ sơ khách mới.');
+  };
+
   // Clocks for online strips
   const { redClockMs, blackClockMs } = useMemo(() => {
     if (!onlineRoom) return { redClockMs: 0, blackClockMs: 0 };
@@ -1729,7 +1936,7 @@ export const App: React.FC = () => {
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.3.0 · Liquid Glass
+            v2.4.0 · Liquid Glass
           </span>
         </div>
       </aside>
@@ -1961,23 +2168,12 @@ export const App: React.FC = () => {
                       ? '2 Người tại chỗ — Không tính điểm Elo.'
                       : null
                 }
-                onConfirmDrawWarn={() => {
-                  if (!pendingDrawMove) return;
-                  const mv = pendingDrawMove;
-                  setPendingDrawMove(null);
-                  executeMove(mv.fromR, mv.fromC, mv.toR, mv.toC);
-                }}
-                onCancelDrawWarn={() => setPendingDrawMove(null)}
+                onConfirmDrawWarn={handleConfirmDrawWarn}
+                onCancelDrawWarn={handleCancelDrawWarn}
                 onSquareTap={handleSquareTap}
-                onNewOrRematch={() => {
-                  if (playMode === 'online') {
-                    roomWsRef.current?.send(JSON.stringify({ type: 'rematch' }));
-                  } else if (playMode === 'puzzle') {
-                    startPuzzle(activePuzzle);
-                  } else {
-                    startNewLocalGame(playMode);
-                  }
-                }}
+                onNewOrRematch={handleBoardNewOrRematch}
+                isReplaying={isReplaying}
+                onExitReplay={handleExitReplay}
                 winActionLabel={
                   playMode === 'online'
                     ? 'Đấu lại'
@@ -2257,6 +2453,9 @@ export const App: React.FC = () => {
                         ))}
                       </div>
                       <input
+                        id="room-chat-input"
+                        name="roomChat"
+                        aria-label="Nhắn với đối thủ"
                         className="glass-input input-box"
                         value={chatInput}
                         placeholder="Nhắn với đối thủ…"
@@ -2287,6 +2486,7 @@ export const App: React.FC = () => {
             leaderboard={leaderboard}
             leaderboardMode={leaderboardMode}
             recentMatches={recentMatches}
+            localMatches={localMatches}
             solvedPuzzles={solvedPuzzles}
             serverStatus={serverStatus}
             onChangeLeaderboardMode={setLeaderboardMode}
@@ -2323,9 +2523,11 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
-                <label className="field-label">
+                <label className="field-label" htmlFor="lobby-time-control">
                   Đồng hồ:
                   <select
+                    id="lobby-time-control"
+                    name="timeControl"
                     className="glass-input input-box"
                     value={timeControl}
                     onChange={(e) => setTimeControl(e.target.value as TimeControlId)}
@@ -2339,9 +2541,11 @@ export const App: React.FC = () => {
                 </label>
 
                 {gameMode === 'co_up' ? (
-                  <label className="field-label">
+                  <label className="field-label" htmlFor="lobby-reveal-mode">
                     Luật ăn quân úp:
                     <select
+                      id="lobby-reveal-mode"
+                      name="revealMode"
                       className="glass-input input-box"
                       value={revealMode}
                       onChange={(e) => setRevealMode(e.target.value as RevealMode)}
@@ -2357,8 +2561,10 @@ export const App: React.FC = () => {
                   </p>
                 )}
 
-                <label className="check-row">
+                <label className="check-row" htmlFor="lobby-room-public">
                   <input
+                    id="lobby-room-public"
+                    name="roomPublic"
                     type="checkbox"
                     checked={roomPublic}
                     onChange={(e) => setRoomPublic(e.target.checked)}
@@ -2454,6 +2660,9 @@ export const App: React.FC = () => {
 
                 <div className="btn-row" style={{ marginTop: 4 }}>
                   <input
+                    id="lobby-join-code"
+                    name="joinCode"
+                    aria-label="Nhập mã phòng"
                     className="glass-input input-box"
                     style={{ flex: 1 }}
                     value={joinCode}
@@ -2548,6 +2757,7 @@ export const App: React.FC = () => {
           <ProfileView
             profile={profile}
             wallet={wallet}
+            avatarColors={AVATAR_COLORS}
             serverUrl={serverUrl}
             serverStatus={serverStatus}
             serverLatencyMs={serverLatencyMs}
@@ -2564,7 +2774,16 @@ export const App: React.FC = () => {
               void syncWithBackend(serverUrl, next).catch(() => {});
               showToast('Đã cập nhật tên kỳ thủ.');
             }}
+            onChangeAvatarColor={(avatarColor) => {
+              const next = { ...profile, avatarColor };
+              setProfile(next);
+              localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+              void syncWithBackend(serverUrl, next).catch(() => {});
+              showToast('Đã đổi màu đại diện.');
+            }}
             onLoginAccount={handleLoginAccount}
+            onChangePin={handleChangePin}
+            onLogoutAccount={handleLogoutAccount}
             onSaveServerUrl={async (url) => {
               const nextUrl = setSavedServerUrl(url);
               setServerUrl(nextUrl);
@@ -2660,9 +2879,11 @@ export const App: React.FC = () => {
 
             {draftMode === 'bot' && (
               <>
-                <label className="field-label">
+                <label className="field-label" htmlFor="setup-bot-level">
                   Độ khó AI (6 cấp · Không tính Elo):
                   <select
+                    id="setup-bot-level"
+                    name="botLevel"
                     className="glass-input input-box"
                     value={draftBotLevel}
                     onChange={(e) => setDraftBotLevel(e.target.value as BotLevel)}
@@ -2679,9 +2900,11 @@ export const App: React.FC = () => {
                   <strong>{BOT_LEVEL_LABELS[draftBotLevel]}:</strong> {BOT_LEVEL_DESCRIPTIONS[draftBotLevel]} · <em>Đánh với Bot không cộng/trừ điểm Elo (chỉ tính tiến độ mở khóa Ranked).</em>
                 </div>
 
-                <label className="field-label">
+                <label className="field-label" htmlFor="setup-side">
                   Cầm quân:
                   <select
+                    id="setup-side"
+                    name="humanSide"
                     className="glass-input input-box"
                     value={draftSide}
                     onChange={(e) => setDraftSide(e.target.value as Side)}
@@ -2732,9 +2955,11 @@ export const App: React.FC = () => {
             )}
 
             {draftMode !== 'puzzle' && draftGameMode === 'co_up' && (
-              <label className="field-label">
+              <label className="field-label" htmlFor="setup-reveal-mode">
                 Chế độ ăn quân úp:
                 <select
+                  id="setup-reveal-mode"
+                  name="setupRevealMode"
                   className="glass-input input-box"
                   value={draftRevealMode}
                   onChange={(e) => setDraftRevealMode(e.target.value as RevealMode)}
