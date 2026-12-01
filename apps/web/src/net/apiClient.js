@@ -1,5 +1,5 @@
 const STORAGE_SERVER_KEY = 'coup_server_url_v1';
-export const DEFAULT_CLOUDFLARE_URL = 'https://co-up-viet.diligent-salmonberry.workers.dev';
+export const DEFAULT_CLOUDFLARE_URL = 'https://co-up-viet.steventri01.workers.dev';
 export function getDefaultServerUrl() {
     if (typeof window === 'undefined')
         return DEFAULT_CLOUDFLARE_URL;

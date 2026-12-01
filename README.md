@@ -32,9 +32,9 @@ Xem báo cáo phân tích thị trường & kiến trúc chi tiết tại [`docs
 
 ## Cloudflare Backend & Web Live
 
-- **Live Cloudflare Workers URL (Preview)**: `https://co-up-viet.diligent-salmonberry.workers.dev`
-- Toàn bộ Web PWA, REST API (`/api/*`), WebSocket Lobby (`/ws/lobby`) và Game Room (`/ws/room/:code` chạy trên SQLite Durable Objects) đều đã chạy thực tế trên Cloudflare Edge.
-- Các bản build macOS, iOS và Android đã cấu hình trỏ mặc định về endpoint Cloudflare này (có thể đổi bất kỳ lúc nào trong **⚙ Cài đặt**).
+- **Live Cloudflare Workers URL (Chính thức)**: `https://co-up-viet.steventri01.workers.dev`
+- Toàn bộ Web PWA, REST API (`/api/*`), WebSocket Lobby (`/ws/lobby`) và Game Room (`/ws/room/:code` chạy trên SQLite Durable Objects) đang chạy trực tiếp trên tài khoản Cloudflare của bạn (`steventri01`).
+- Các bản build macOS, iOS và Android đã cấu hình trỏ mặc định về `https://co-up-viet.steventri01.workers.dev` (có thể đổi bất kỳ lúc nào trong **⚙ Cài đặt**).
 
 ---
 
