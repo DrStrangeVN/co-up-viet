@@ -16,6 +16,7 @@ import {
   NO_CAP_LIMIT,
   PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
+  allLegalMoves,
   applyMove,
   createInitialGameState,
   evaluatePublicAdvantage,
@@ -948,6 +949,9 @@ export const App: React.FC = () => {
     ],
   );
 
+  const executeMoveRef = useRef(executeMove);
+  executeMoveRef.current = executeMove;
+
   // Bot reply in Bot mode AND opponent reply in Puzzle mode when unsolved
   useEffect(() => {
     if (localGame.over) return;
@@ -958,6 +962,27 @@ export const App: React.FC = () => {
 
     let cancelled = false;
     setBotThinking(true);
+
+    const dispatchBotPick = (
+      pick: { fromR: number; fromC: number; toR: number; toC: number } | null,
+    ) => {
+      if (cancelled) return;
+      setBotThinking(false);
+      if (pick) {
+        executeMoveRef.current(pick.fromR, pick.fromC, pick.toR, pick.toC);
+        return;
+      }
+      const legal = allLegalMoves(
+        localGame.turn,
+        localGame.pieces,
+        localGame.gameMode ?? 'co_up',
+      );
+      if (legal.length > 0) {
+        const fb = legal[0];
+        executeMoveRef.current(fb.piece.row, fb.piece.col, fb.move.r, fb.move.c);
+      }
+    };
+
     if (isPuzzleReplyTurn) {
       const scriptedReply = activePuzzle.solution[puzzleStep];
       const timer = window.setTimeout(() => {
@@ -972,7 +997,7 @@ export const App: React.FC = () => {
           );
           if (check.ok) {
             setBotThinking(false);
-            executeMove(
+            executeMoveRef.current(
               scriptedReply.fromR,
               scriptedReply.fromC,
               scriptedReply.toR,
@@ -981,25 +1006,23 @@ export const App: React.FC = () => {
             return;
           }
         }
-        void computeBotMoveAsync(localGame, 'hard').then((pick) => {
-          if (cancelled) return;
-          setBotThinking(false);
-          if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
-        });
+        void computeBotMoveAsync(localGame, 'hard')
+          .then(dispatchBotPick)
+          .catch(() => dispatchBotPick(null));
       }, 320);
       return () => {
         cancelled = true;
         window.clearTimeout(timer);
+        setBotThinking(false);
       };
     }
 
-    void computeBotMoveAsync(localGame, botLevel).then((pick) => {
-      if (cancelled) return;
-      setBotThinking(false);
-      if (pick) executeMove(pick.fromR, pick.fromC, pick.toR, pick.toC);
-    });
+    void computeBotMoveAsync(localGame, botLevel)
+      .then(dispatchBotPick)
+      .catch(() => dispatchBotPick(null));
     return () => {
       cancelled = true;
+      setBotThinking(false);
     };
   }, [
     playMode,
@@ -1010,7 +1033,6 @@ export const App: React.FC = () => {
     activePuzzle.solution,
     puzzleStep,
     puzzleSolvedThisRun,
-    executeMove,
   ]);
 
   const handleSquareTap = (r: number, c: number) => {

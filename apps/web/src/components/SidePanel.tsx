@@ -18,6 +18,7 @@ interface SidePanelProps {
 }
 
 export const SidePanel: React.FC<SidePanelProps> = ({ side, whoLabel, game, viewer }) => {
+  const isXiangqi = game.gameMode === 'co_tuong';
   const flipped = game.pieces.filter(
     (p) => p.side === side && !p.captured && !p.faceDown && p.type !== 'G',
   );
@@ -66,20 +67,22 @@ export const SidePanel: React.FC<SidePanelProps> = ({ side, whoLabel, game, view
         <span className={`side-dot ${side}`} />
         {sideName(side)} <span className="who">{whoLabel}</span>
         <span className="remain">
-          Còn {remain} quân ({hiddenCount} úp)
+          {isXiangqi ? `Còn ${remain} quân` : `Còn ${remain} quân (${hiddenCount} úp)`}
         </span>
       </h3>
 
-      <div className="prow">
-        <span className="lbl">Đã lật</span>
-        <div className="chips">
-          {flipped.length ? (
-            flipped.map((p) => renderChip(p))
-          ) : (
-            <span className="empty">Chưa lật quân nào</span>
-          )}
+      {!isXiangqi && (
+        <div className="prow">
+          <span className="lbl">Đã lật</span>
+          <div className="chips">
+            {flipped.length ? (
+              flipped.map((p) => renderChip(p))
+            ) : (
+              <span className="empty">Chưa lật quân nào</span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="prow">
         <span className="lbl">Đã ăn</span>
@@ -92,7 +95,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({ side, whoLabel, game, view
         </div>
       </div>
 
-      {hiddenCount > 0 && (
+      {!isXiangqi && hiddenCount > 0 && (
         <p className="hint-note" style={{ marginTop: 6 }}>
           Quân úp còn ẩn khả dĩ: {poolSummary || '—'}
         </p>

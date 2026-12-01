@@ -198,4 +198,22 @@ describe('6-tier AI difficulty & tactical strength', () => {
     expect(pickA?.toR).toBe(pickB?.toR);
     expect(pickA?.toC).toBe(pickB?.toC);
   }, 20_000);
+
+  it('always produces a legal Black reply after Red opening move across all 6 levels in both Cờ Úp & Cờ Tướng', () => {
+    for (const mode of ['co_up', 'co_tuong'] as const) {
+      const init = createInitialGameState('flip', undefined, 'red', mode);
+      const afterRed = applyMove(init, 6, 6, 5, 6);
+      expect(afterRed.ok).toBe(true);
+      if (!afterRed.ok) continue;
+
+      for (const lvl of BOT_LEVEL_ORDER) {
+        const pick = pickBestBotMove(afterRed.state, lvl);
+        expect(pick, `${mode} ${lvl} must return a move`).not.toBeNull();
+        if (pick) {
+          const replyRes = applyMove(afterRed.state, pick.fromR, pick.fromC, pick.toR, pick.toC);
+          expect(replyRes.ok, `${mode} ${lvl} reply must be legal`).toBe(true);
+        }
+      }
+    }
+  }, 25_000);
 });
