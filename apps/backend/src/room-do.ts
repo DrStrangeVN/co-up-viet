@@ -11,6 +11,9 @@ import {
   type GameMode,
   type GameState,
   type MatchEloSummary,
+  type MatchReplayInitialPiece,
+  type MatchReplayMove,
+  type MatchReplayPayload,
   type MatchType,
   type RevealMode,
   type RoomSeatInfo,
@@ -45,8 +48,11 @@ interface PersistedRoomState {
   matchId?: string;
   lobbySyncPending?: boolean;
   seatTokens?: Partial<Record<Side, string>>;
+  reservedSeats?: { red: string; black: string };
   eloSummary?: MatchEloSummary | null;
   game: GameState;
+  replayInitialPieces?: MatchReplayInitialPiece[];
+  replayMoves?: MatchReplayMove[];
   chat: ChatMessage[];
 }
 
@@ -103,6 +109,18 @@ export class GameRoomDO extends DurableObject<Env> {
     );
   }
 
+  private snapshotInitialPieces(game: GameState): MatchReplayInitialPiece[] {
+    return game.pieces.map((p) => ({
+      id: p.id,
+      side: p.side,
+      row: p.row,
+      col: p.col,
+      posType: p.posType,
+      faceDown: p.faceDown,
+      type: p.faceDown ? null : p.type,
+    }));
+  }
+
   private createFreshRoom(opts: {
     code: string;
     hostName: string;
@@ -113,11 +131,13 @@ export class GameRoomDO extends DurableObject<Env> {
     revealMode: RevealMode;
     isPublic: boolean;
     tournamentId?: string;
+    reservedSeats?: { red: string; black: string };
   }): PersistedRoomState {
     const tc = TIME_CONTROLS[opts.timeControl] ?? TIME_CONTROLS.rapid10;
     const gameMode: GameMode = opts.gameMode ?? 'co_up';
     const revealMode: RevealMode = gameMode === 'co_tuong' ? 'flip' : opts.revealMode;
     const matchType: MatchType = opts.matchType ?? (opts.tournamentId ? 'swiss' : 'casual');
+    const game = createInitialGameState(revealMode, undefined, 'red', gameMode);
     return {
       code: opts.code,
       hostName: opts.hostName,
@@ -139,8 +159,11 @@ export class GameRoomDO extends DurableObject<Env> {
       resultRecorded: false,
       matchId: crypto.randomUUID(),
       seatTokens: {},
+      reservedSeats: opts.reservedSeats,
       eloSummary: null,
-      game: createInitialGameState(revealMode, undefined, 'red', gameMode),
+      game,
+      replayInitialPieces: this.snapshotInitialPieces(game),
+      replayMoves: [],
       chat: [],
     };
   }
@@ -155,6 +178,7 @@ export class GameRoomDO extends DurableObject<Env> {
     revealMode: RevealMode;
     isPublic: boolean;
     tournamentId?: string;
+    reservedSeats?: { red: string; black: string };
   }): Promise<void> {
     if (!this.room) {
       this.room = this.createFreshRoom(opts);
@@ -314,6 +338,23 @@ export class GameRoomDO extends DurableObject<Env> {
       await this.scheduleNextAlarm();
       try {
         const lobby = this.env.LOBBY.getByName('global-lobby');
+        const replay: MatchReplayPayload | undefined =
+          this.room.replayInitialPieces && this.room.replayInitialPieces.length > 0
+            ? {
+                version: 1,
+                matchId: this.room.matchId,
+                gameMode: this.normalizeMode(),
+                revealMode: this.room.revealMode,
+                initialTurn: 'red',
+                initialPieces: this.room.replayInitialPieces,
+                moves: this.room.replayMoves ?? [],
+                finalPieces: this.room.game.pieces
+                  .filter((p) => p.type !== null)
+                  .map((p) => ({ id: p.id, type: p.type! })),
+                winner: this.room.game.winner,
+                winReason: this.room.game.winReason,
+              }
+            : undefined;
         const eloRes = await lobby.recordMatchResult({
           matchId: this.room.matchId,
           roomCode: this.room.code,
@@ -329,6 +370,7 @@ export class GameRoomDO extends DurableObject<Env> {
           movesCount: this.room.game.log.length,
           timeControl: this.room.timeControl,
           revealMode: this.room.revealMode,
+          replay,
         });
         this.room.red.elo = eloRes.redElo;
         this.room.black.elo = eloRes.blackElo;
@@ -510,7 +552,29 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.black.name = safeName;
         if (!this.room.game.over) this.room.black.elo = seatRating.elo;
       } else if (msg.preferSide !== 'spectator') {
-        if (!this.room.red && (msg.preferSide === 'red' || !msg.preferSide)) {
+        if (this.room.reservedSeats) {
+          if (this.room.reservedSeats.red === msg.playerId && !this.room.red) {
+            seat = 'red';
+            this.room.red = {
+              playerId: msg.playerId,
+              name: safeName,
+              elo: seatRating.elo,
+              avatarColor: msg.avatarColor || '#b33724',
+              connected: true,
+              disconnectDeadline: null,
+            };
+          } else if (this.room.reservedSeats.black === msg.playerId && !this.room.black) {
+            seat = 'black';
+            this.room.black = {
+              playerId: msg.playerId,
+              name: safeName,
+              elo: seatRating.elo,
+              avatarColor: msg.avatarColor || '#37332e',
+              connected: true,
+              disconnectDeadline: null,
+            };
+          }
+        } else if (!this.room.red && (msg.preferSide === 'red' || !msg.preferSide)) {
           seat = 'red';
           this.room.red = {
             playerId: msg.playerId,
@@ -612,6 +676,13 @@ export class GameRoomDO extends DurableObject<Env> {
         return;
       }
 
+      const movingBefore = this.room.game.pieces.find(
+        (p) => !p.captured && p.row === msg.fromR && p.col === msg.fromC,
+      );
+      const capBefore = this.room.game.pieces.find(
+        (p) => !p.captured && p.row === msg.toR && p.col === msg.toC,
+      );
+
       const res = applyMove(this.room.game, msg.fromR, msg.fromC, msg.toR, msg.toC);
       if (!res.ok) {
         this.sendError(ws, res.error, 'ILLEGAL_MOVE');
@@ -624,6 +695,27 @@ export class GameRoomDO extends DurableObject<Env> {
         if (seat === 'red') this.room.redTimeMs += tc.incrementMs;
         else this.room.blackTimeMs += tc.incrementMs;
       }
+
+      const lastLog = res.state.log[res.state.log.length - 1];
+      this.room.replayMoves ??= [];
+      this.room.replayMoves.push({
+        ply: res.state.log.length,
+        side: seat,
+        fromR: msg.fromR,
+        fromC: msg.fromC,
+        toR: msg.toR,
+        toC: msg.toC,
+        wasDown: Boolean(movingBefore?.faceDown),
+        revealedType: movingBefore?.faceDown ? (lastLog?.revealedType ?? null) : null,
+        capturedId: capBefore?.id ?? null,
+        capturedWasDown: Boolean(capBefore?.faceDown),
+        capturedType: capBefore
+          ? !capBefore.faceDown || this.room.revealMode === 'flip'
+            ? (capBefore.type ?? null)
+            : null
+          : null,
+        notation: lastLog?.text ?? '',
+      });
 
       this.room.game = res.state;
       this.room.drawOfferBy = null;
@@ -713,6 +805,12 @@ export class GameRoomDO extends DurableObject<Env> {
         }
 
         const gm = this.normalizeMode();
+        if (this.room.reservedSeats) {
+          this.room.reservedSeats = {
+            red: this.room.reservedSeats.black,
+            black: this.room.reservedSeats.red,
+          };
+        }
         this.room.status = 'playing';
         this.room.redTimeMs = tc.initialMs;
         this.room.blackTimeMs = tc.initialMs;
@@ -722,7 +820,10 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.resultRecorded = false;
         this.room.matchId = crypto.randomUUID();
         this.room.eloSummary = null;
-        this.room.game = createInitialGameState(this.room.revealMode, undefined, 'red', gm);
+        const nextGame = createInitialGameState(this.room.revealMode, undefined, 'red', gm);
+        this.room.game = nextGame;
+        this.room.replayInitialPieces = this.snapshotInitialPieces(nextGame);
+        this.room.replayMoves = [];
         await this.scheduleNextAlarm();
         await this.syncLobby();
       }

@@ -1,15 +1,40 @@
-import { allLegalMoves, pickBestBotMove, type BotLevel, type BotPickResult, type GameState } from '@co-up/game-core';
+import {
+  allLegalMoves,
+  analyzeGamePublic,
+  pickBestBotMove,
+  type BotLevel,
+  type BotPickResult,
+  type GameAnalysisReport,
+  type GameState,
+  type SanitizedGameState,
+  type Side,
+} from '@co-up/game-core';
 
-interface AiRequest {
-  id: number;
-  state: GameState;
-  level: BotLevel;
-}
+type WorkerRequest =
+  | {
+      kind?: 'pick';
+      id: number;
+      state: GameState;
+      level: BotLevel;
+    }
+  | {
+      kind: 'analyze';
+      id: number;
+      states: ReadonlyArray<GameState | SanitizedGameState>;
+      perspective: Side;
+    };
 
-interface AiResponse {
-  id: number;
-  result: BotPickResult | null;
-}
+type WorkerResponse =
+  | {
+      kind: 'pick';
+      id: number;
+      result: BotPickResult | null;
+    }
+  | {
+      kind: 'analyze';
+      id: number;
+      analysis: GameAnalysisReport;
+    };
 
 function safePick(state: GameState, level: BotLevel): BotPickResult | null {
   try {
@@ -32,9 +57,15 @@ function safePick(state: GameState, level: BotLevel): BotPickResult | null {
   };
 }
 
-self.onmessage = (ev: MessageEvent<AiRequest>) => {
-  const { id, state, level } = ev.data;
-  const result = safePick(state, level);
-  const resp: AiResponse = { id, result };
+self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
+  const data = ev.data;
+  if (data.kind === 'analyze') {
+    const analysis = analyzeGamePublic(data.states, data.perspective);
+    const resp: WorkerResponse = { kind: 'analyze', id: data.id, analysis };
+    self.postMessage(resp);
+    return;
+  }
+  const result = safePick(data.state, data.level);
+  const resp: WorkerResponse = { kind: 'pick', id: data.id, result };
   self.postMessage(resp);
 };

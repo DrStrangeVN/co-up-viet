@@ -1,20 +1,36 @@
 import {
   allLegalMoves,
+  analyzeGamePublic,
   pickBestBotMove,
   type BotLevel,
   type BotPickResult,
+  type GameAnalysisReport,
   type GameState,
+  type SanitizedGameState,
+  type Side,
 } from '@co-up/game-core';
 import AiWorker from './ai.worker?worker&inline';
 
-interface PendingRequest {
+type PendingPick = {
+  kind: 'pick';
   resolve: (res: BotPickResult | null) => void;
   state: GameState;
   level: BotLevel;
   timer: ReturnType<typeof setTimeout>;
-}
+};
+
+type PendingAnalyze = {
+  kind: 'analyze';
+  resolve: (res: GameAnalysisReport) => void;
+  states: ReadonlyArray<GameState | SanitizedGameState>;
+  perspective: Side;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+type PendingRequest = PendingPick | PendingAnalyze;
 
 const AI_TIMEOUT_MS = 6000;
+const ANALYSIS_TIMEOUT_MS = 8000;
 
 let worker: Worker | null = null;
 let workerBroken = false;
@@ -56,7 +72,11 @@ function failOverPendingToMainThread(): void {
   pending.clear();
   for (const [, req] of entries) {
     clearTimeout(req.timer);
-    setTimeout(() => req.resolve(safePickBestBotMove(req.state, req.level)), 16);
+    if (req.kind === 'analyze') {
+      setTimeout(() => req.resolve(analyzeGamePublic(req.states, req.perspective)), 16);
+    } else {
+      setTimeout(() => req.resolve(safePickBestBotMove(req.state, req.level)), 16);
+    }
   }
 }
 
@@ -65,11 +85,21 @@ function ensureWorker(): Worker | null {
   if (worker) return worker;
   try {
     worker = new AiWorker();
-    worker.onmessage = (ev: MessageEvent<{ id: number; result: BotPickResult | null }>) => {
+    worker.onmessage = (
+      ev: MessageEvent<{
+        kind?: 'pick' | 'analyze';
+        id: number;
+        result?: BotPickResult | null;
+        analysis?: GameAnalysisReport;
+      }>,
+    ) => {
       const req = pending.get(ev.data.id);
-      if (req) {
-        pending.delete(ev.data.id);
-        clearTimeout(req.timer);
+      if (!req) return;
+      pending.delete(ev.data.id);
+      clearTimeout(req.timer);
+      if (req.kind === 'analyze') {
+        req.resolve(ev.data.analysis ?? analyzeGamePublic(req.states, req.perspective));
+      } else {
         req.resolve(ev.data.result ?? safePickBestBotMove(req.state, req.level));
       }
     };
@@ -101,19 +131,51 @@ export function computeBotMoveAsync(
     const id = reqId++;
     const timer = setTimeout(() => {
       const stale = pending.get(id);
-      if (!stale) return;
+      if (!stale || stale.kind !== 'pick') return;
       pending.delete(id);
       resolve(safePickBestBotMove(stale.state, stale.level));
     }, AI_TIMEOUT_MS);
 
-    pending.set(id, { resolve, state, level, timer });
+    pending.set(id, { kind: 'pick', resolve, state, level, timer });
     try {
-      w.postMessage({ id, state, level });
+      w.postMessage({ kind: 'pick', id, state, level });
     } catch {
       pending.delete(id);
       clearTimeout(timer);
       failOverPendingToMainThread();
       setTimeout(() => resolve(safePickBestBotMove(state, level)), 16);
+    }
+  });
+}
+
+export function analyzeGameAsync(
+  states: ReadonlyArray<GameState | SanitizedGameState>,
+  perspective: Side = 'red',
+): Promise<GameAnalysisReport> {
+  const w = ensureWorker();
+  if (!w) {
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(analyzeGamePublic(states, perspective)), 16);
+    });
+  }
+
+  return new Promise((resolve) => {
+    const id = reqId++;
+    const timer = setTimeout(() => {
+      const stale = pending.get(id);
+      if (!stale || stale.kind !== 'analyze') return;
+      pending.delete(id);
+      resolve(analyzeGamePublic(stale.states, stale.perspective));
+    }, ANALYSIS_TIMEOUT_MS);
+
+    pending.set(id, { kind: 'analyze', resolve, states, perspective, timer });
+    try {
+      w.postMessage({ kind: 'analyze', id, states, perspective });
+    } catch {
+      pending.delete(id);
+      clearTimeout(timer);
+      failOverPendingToMainThread();
+      setTimeout(() => resolve(analyzeGamePublic(states, perspective)), 16);
     }
   });
 }

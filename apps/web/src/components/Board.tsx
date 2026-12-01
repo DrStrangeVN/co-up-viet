@@ -36,6 +36,8 @@ interface BoardProps {
   onCancelDrawWarn: () => void;
   onSquareTap: (r: number, c: number) => void;
   onNewOrRematch?: () => void;
+  onAnalyzeGame?: () => void;
+  analyzingGame?: boolean;
   winActionLabel?: string;
   isReplaying?: boolean;
   onExitReplay?: () => void;
@@ -101,6 +103,8 @@ export const Board: React.FC<BoardProps> = memo(
     onCancelDrawWarn,
     onSquareTap,
     onNewOrRematch,
+    onAnalyzeGame,
+    analyzingGame = false,
     winActionLabel = 'Chơi ván mới',
     isReplaying = false,
     onExitReplay,
@@ -494,11 +498,23 @@ export const Board: React.FC<BoardProps> = memo(
                     {nonRatedNotice}
                   </p>
                 )}
-                {onNewOrRematch && (
-                  <button className="glass-cta" type="button" onClick={onNewOrRematch}>
-                    {winActionLabel}
-                  </button>
-                )}
+                <div className="btn-row" style={{ justifyContent: 'center' }}>
+                  {onAnalyzeGame && (
+                    <button
+                      className="glass-btn"
+                      type="button"
+                      disabled={analyzingGame}
+                      onClick={onAnalyzeGame}
+                    >
+                      {analyzingGame ? 'Đang phân tích...' : 'Phân tích ván'}
+                    </button>
+                  )}
+                  {onNewOrRematch && (
+                    <button className="glass-cta" type="button" onClick={onNewOrRematch}>
+                      {winActionLabel}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

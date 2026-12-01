@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { TIME_CONTROLS } from '@co-up/game-core';
 import type { CosmeticSlot, GameMode, MatchType, RevealMode, TimeControlId } from '@co-up/game-core';
@@ -10,12 +10,46 @@ export { GameRoomDO, LobbyDO };
 
 const app = new Hono<{ Bindings: Env }>();
 
+function extractBearerToken(headerValue?: string | null): string | null {
+  if (!headerValue) return null;
+  const match = headerValue.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() || null : null;
+}
+
+async function authorizePlayer(
+  c: Context<{ Bindings: Env }>,
+  lobby: Pick<LobbyDO, 'verifySessionToken'>,
+  playerId: string,
+): Promise<Response | null> {
+  const token = extractBearerToken(c.req.header('Authorization'));
+  if (!token) {
+    return c.json({ error: 'Thiếu phiên đăng nhập hợp lệ.', code: 'AUTH_REQUIRED' }, 401);
+  }
+  const session = await lobby.verifySessionToken(token);
+  if (!session) {
+    return c.json({ error: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ.', code: 'AUTH_REQUIRED' }, 401);
+  }
+  if (session.playerId !== playerId) {
+    return c.json({ error: 'Không có quyền thao tác thay người chơi khác.', code: 'AUTH_FORBIDDEN' }, 403);
+  }
+  return null;
+}
+
+function authorizeAdmin(c: Context<{ Bindings: Env }>): Response | null {
+  const configured = c.env.ADMIN_API_KEY?.trim();
+  const provided = c.req.header('X-Admin-Key')?.trim() || extractBearerToken(c.req.header('Authorization'));
+  if (!configured || !provided || provided !== configured) {
+    return c.json({ error: 'Không có quyền quản trị.', code: 'ADMIN_FORBIDDEN' }, 403);
+  }
+  return null;
+}
+
 app.use(
   '/api/*',
   cors({
     origin: '*',
     allowMethods: ['GET', 'POST', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Admin-Key'],
   }),
 );
 
@@ -23,7 +57,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'co-up-viet-api',
-    version: '2.5.0',
+    version: '2.6.0',
     timestamp: Date.now(),
   });
 });
@@ -46,12 +80,19 @@ app.post('/api/profile', async (c) => {
     return c.json({ error: 'Thiếu id hoặc name' }, 400);
   }
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const protectedIdentity = await lobby.hasProtectedIdentity(body.id);
+  const currentToken = extractBearerToken(c.req.header('Authorization'));
+  if (protectedIdentity) {
+    const authErr = await authorizePlayer(c, lobby, body.id);
+    if (authErr) return authErr;
+  }
   const profile = await lobby.upsertProfile({
     id: body.id,
     name: body.name,
     avatarColor: body.avatarColor,
   });
-  return c.json({ profile });
+  const sessionToken = protectedIdentity && currentToken ? currentToken : await lobby.issueSessionTokenRpc(body.id);
+  return c.json({ profile, sessionToken });
 });
 
 app.post('/api/profile/normal-game', async (c) => {
@@ -62,6 +103,8 @@ app.post('/api/profile/normal-game', async (c) => {
   };
   if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   const profile = await lobby.recordNormalGame(body.playerId, body.name, body.avatarColor);
   return c.json({ profile });
 });
@@ -85,6 +128,8 @@ app.get('/api/seasons/champions', async (c) => {
 });
 
 app.post('/api/seasons/award', async (c) => {
+  const adminErr = authorizeAdmin(c);
+  if (adminErr) return adminErr;
   const body = (await c.req.json()) as {
     seasonNumber?: number;
     gameMode?: GameMode;
@@ -107,12 +152,25 @@ app.post('/api/seasons/award', async (c) => {
 
 app.get('/api/matches', async (c) => {
   const limit = Number.parseInt(c.req.query('limit') ?? '20', 10) || 20;
+  const offset = Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0);
   const modeParam = c.req.query('mode');
+  const playerId = c.req.query('playerId')?.trim() || undefined;
   const gameMode: GameMode | undefined =
     modeParam === 'co_tuong' || modeParam === 'co_up' ? modeParam : undefined;
   const lobby = c.env.LOBBY.getByName('global-lobby');
-  const matches = await lobby.getRecentMatches(limit, gameMode);
-  return c.json({ matches });
+  const result = await lobby.listMatchesPaged({ limit, offset, gameMode, playerId });
+  return c.json(result);
+});
+
+app.get('/api/matches/:matchId/replay', async (c) => {
+  const matchId = c.req.param('matchId').trim();
+  if (!matchId) return c.json({ error: 'Thiếu matchId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const result = await lobby.getMatchReplay(matchId);
+  if (!result) {
+    return c.json({ error: 'Không tìm thấy biên bản trận đấu.' }, 404);
+  }
+  return c.json(result);
 });
 
 app.get('/api/rooms', async (c) => {
@@ -206,6 +264,8 @@ app.post('/api/matchmake', async (c) => {
     return c.json({ error: 'Đồng hồ hoặc chế độ lật quân không hợp lệ.' }, 400);
   }
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   const result = await lobby.enqueueMatchmake({
     playerId: body.playerId,
     name: body.name,
@@ -225,6 +285,8 @@ app.post('/api/matchmake/cancel', async (c) => {
   const body = (await c.req.json()) as { playerId?: string };
   if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   await lobby.cancelMatchmake(body.playerId);
   return c.json({ ok: true });
 });
@@ -242,6 +304,8 @@ app.post('/api/wallet/checkin', async (c) => {
   const body = (await c.req.json()) as { playerId?: string };
   if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const res = await lobby.claimDailyCheckin(body.playerId);
     return c.json(res);
@@ -254,6 +318,8 @@ app.post('/api/wallet/quest-claim', async (c) => {
   const body = (await c.req.json()) as { playerId?: string; questId?: string };
   if (!body.playerId || !body.questId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const wallet = await lobby.claimQuest(body.playerId, body.questId);
     return c.json({ wallet });
@@ -266,6 +332,8 @@ app.post('/api/wallet/buy', async (c) => {
   const body = (await c.req.json()) as { playerId?: string; itemId?: string };
   if (!body.playerId || !body.itemId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const wallet = await lobby.buyShopItem(body.playerId, body.itemId);
     return c.json({ wallet });
@@ -278,6 +346,8 @@ app.post('/api/wallet/equip', async (c) => {
   const body = (await c.req.json()) as { playerId?: string; slot?: CosmeticSlot; itemId?: string };
   if (!body.playerId || !body.slot || !body.itemId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const wallet = await lobby.equipItem(body.playerId, body.slot, body.itemId);
     return c.json({ wallet });
@@ -290,6 +360,8 @@ app.post('/api/wallet/chest', async (c) => {
   const body = (await c.req.json()) as { playerId?: string };
   if (!body.playerId) return c.json({ error: 'Thiếu playerId' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const res = await lobby.openMysteryChest(body.playerId);
     return c.json(res);
@@ -306,6 +378,8 @@ app.post('/api/wallet/reward-game', async (c) => {
   };
   if (!body.playerId || !body.outcome) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   const wallet = await lobby.grantGameReward(body.playerId, body.outcome, body.flips ?? 0);
   return c.json({ wallet });
 });
@@ -317,6 +391,8 @@ app.post('/api/wallet/activate-plan', async (c) => {
   };
   if (!body.playerId || !body.plan) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const wallet = await lobby.activatePlan(body.playerId, body.plan);
     return c.json({ wallet });
@@ -362,6 +438,11 @@ app.post('/api/auth/change-pin', async (c) => {
   }
   const lobby = c.env.LOBBY.getByName('global-lobby');
   try {
+    const accountPlayerId = await lobby.getAccountPlayerId(body.username);
+    if (accountPlayerId) {
+      const authErr = await authorizePlayer(c, lobby, accountPlayerId);
+      if (authErr) return authErr;
+    }
     const res = await lobby.changeAccountPin({
       username: body.username,
       oldPin: body.oldPin,
@@ -374,6 +455,8 @@ app.post('/api/auth/change-pin', async (c) => {
 });
 
 app.post('/api/admin/cleanup-e2e', async (c) => {
+  const adminErr = authorizeAdmin(c);
+  if (adminErr) return adminErr;
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const cleaned = await lobby.cleanupTestData();
   return c.json({ ok: true, ...cleaned });
@@ -393,6 +476,8 @@ app.post('/api/tournaments/:id/join', async (c) => {
   const body = (await c.req.json()) as { playerId?: string; name?: string; elo?: number };
   if (!body.playerId || !body.name) return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   const tournaments = await lobby.joinTournament(id, {
     id: body.playerId,
     name: body.name,
@@ -411,6 +496,8 @@ app.post('/api/tournaments/:id/play', async (c) => {
   };
   if (!body.playerId || !body.name) return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
   try {
     const res = await lobby.findTournamentMatch(id, {
       id: body.playerId,
@@ -445,4 +532,5 @@ app.all('*', async (c) => {
   return c.text('Not Found', 404);
 });
 
+export { app };
 export default app;

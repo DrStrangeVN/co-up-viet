@@ -319,3 +319,78 @@ export interface PuzzleDef {
    */
   solution: PuzzleMove[];
 }
+
+export interface MatchReplayInitialPiece {
+  id: number;
+  side: Side;
+  row: number;
+  col: number;
+  posType: PieceType;
+  faceDown: boolean;
+  type: PieceType | null;
+}
+
+export interface MatchReplayMove {
+  ply: number;
+  side: Side;
+  fromR: number;
+  fromC: number;
+  toR: number;
+  toC: number;
+  wasDown: boolean;
+  revealedType: PieceType | null;
+  capturedId: number | null;
+  capturedWasDown: boolean;
+  capturedType: PieceType | null;
+  notation: string;
+}
+
+export interface MatchReplayPayload {
+  version: 1;
+  matchId: string;
+  gameMode: GameMode;
+  revealMode: RevealMode;
+  initialTurn: Side;
+  initialPieces: MatchReplayInitialPiece[];
+  moves: MatchReplayMove[];
+  finalPieces?: Array<{ id: number; type: PieceType }>;
+  winner: Side | null;
+  winReason: string;
+}
+
+export type PlyClassification = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder' | 'flip_luck';
+
+export interface PlyAnalysisItem {
+  ply: number;
+  side: Side;
+  notation: string;
+  evalBefore: number;
+  evalAfter: number;
+  delta: number;
+  tacticalDelta: number;
+  flipDelta: number;
+  classification: PlyClassification;
+  wasFlip: boolean;
+  revealedType: PieceType | null;
+  note: string;
+}
+
+export interface GameAnalysisReport {
+  gameMode: GameMode;
+  perspective: Side;
+  totalPlies: number;
+  redAccuracy: number;
+  blackAccuracy: number;
+  counts: Record<
+    Side,
+    {
+      good: number;
+      inaccuracy: number;
+      mistake: number;
+      blunder: number;
+      flipLuck: number;
+    }
+  >;
+  plies: PlyAnalysisItem[];
+  evalSeries: number[];
+}

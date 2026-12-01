@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  analyzeGamePublic,
+  applyMove,
+  buildPublicReplaySnapshots,
+  createInitialGameState,
+  type MatchReplayPayload,
+} from '@co-up/game-core';
 import { buildRoomInvite, inviteServerUrl, readRoomInvite } from '../src/net/roomInvite.js';
 import { getOrCreateSeatToken } from '../src/net/seatSession.js';
+import { apiClient, clearSessionToken, getSessionToken, setSessionToken } from '../src/net/apiClient.js';
 import { replayPlies } from '../src/components/ReplayBar.js';
 
 describe('Room invitations', () => {
@@ -53,5 +61,90 @@ describe('Invite server selection', () => {
     expect(inviteServerUrl('https://invite.example/?room=ABC123', 'https://saved.example')).toBe('https://invite.example');
     expect(inviteServerUrl('https://invite.example/', 'https://saved.example')).toBe('https://saved.example');
     expect(inviteServerUrl('coup://app/?room=ABC123', 'https://saved.example')).toBe('https://saved.example');
+  });
+});
+
+describe('v2.6.0 Session tokens & replay analysis integration', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('persists per-player sessionToken and attaches Bearer header on wallet mutations', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    });
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          wallet: { coins: 600, gems: 15, owned: [], equipped: {} },
+          coinsAdded: 100,
+          gemsAdded: 0,
+          seenAuth: headers.Authorization ?? null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    setSessionToken('p-test-1', 'tok-abc-123');
+    expect(getSessionToken('p-test-1')).toBe('tok-abc-123');
+
+    const res = (await apiClient.claimCheckin('https://example.test', 'p-test-1')) as any;
+    expect(res.seenAuth).toBe('Bearer tok-abc-123');
+
+    clearSessionToken('p-test-1');
+    expect(getSessionToken('p-test-1')).toBeNull();
+  });
+
+  it('reconstructs public server replay snapshots and computes analysis without leaking hidden pieces', () => {
+    const s0 = createInitialGameState('capturer', undefined, 'red', 'co_up');
+    const s1 = applyMove(s0, 9, 1, 7, 2);
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) return;
+
+    const replay: MatchReplayPayload = {
+      version: 1,
+      matchId: 'web-replay-check',
+      gameMode: 'co_up',
+      revealMode: 'capturer',
+      initialTurn: 'red',
+      initialPieces: s0.pieces.map((p) => ({
+        id: p.id,
+        side: p.side,
+        row: p.row,
+        col: p.col,
+        posType: p.posType,
+        faceDown: p.faceDown,
+        type: p.faceDown ? null : p.type,
+      })),
+      moves: [
+        {
+          ply: 1,
+          side: 'red',
+          fromR: 9,
+          fromC: 1,
+          toR: 7,
+          toC: 2,
+          wasDown: true,
+          revealedType: s1.state.log[0].revealedType,
+          capturedId: null,
+          capturedWasDown: false,
+          capturedType: null,
+          notation: s1.state.log[0].text,
+        },
+      ],
+      finalPieces: s1.state.pieces.map((p) => ({ id: p.id, type: p.type! })),
+      winner: 'red',
+      winReason: 'Đen xin thua — Đỏ thắng.',
+    };
+
+    const snaps = buildPublicReplaySnapshots(replay);
+    expect(snaps[0].pieces.every((p) => !p.faceDown || p.type === null)).toBe(true);
+    const report = analyzeGamePublic(snaps, 'red');
+    expect(report.totalPlies).toBe(1);
+    expect(report.plies[0].wasFlip).toBe(true);
   });
 });

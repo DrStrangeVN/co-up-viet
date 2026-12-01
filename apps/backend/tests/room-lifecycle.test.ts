@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildPublicReplaySnapshots } from '@co-up/game-core';
+import { app } from '../src/index.js';
 import { GameRoomDO } from '../src/room-do.js';
 import { LobbyDO, type MatchResultInput } from '../src/lobby-do.js';
 import { runtime, Socket } from './helpers/runtime.js';
@@ -264,13 +266,196 @@ describe('Matchmaking assignments', () => {
     for (const id of ['a', 'b']) for (let i = 0; i < 3; i++) await lobby.recordNormalGame(id);
     const ticket = (id: string) => ({ playerId: id, name: id, elo: 1200, avatarColor: '#333', gameMode: 'co_up' as const, timeControl: 'rapid10' as const, revealMode: 'flip' as const });
     expect((await lobby.enqueueMatchmake(ticket('a'))).status).toBe('queued');
-    const second = await lobby.enqueueMatchmake(ticket('b'));
+    // Instantiate a new LobbyDO over the same SQLite store to simulate hibernation/restart
+    const restartedBeforeMatch = new LobbyDO(store.ctx, env); await store.ready();
+    const second = await restartedBeforeMatch.enqueueMatchmake(ticket('b'));
     expect(second.status).toBe('matched');
-    expect(await lobby.enqueueMatchmake(ticket('a'))).toEqual(second);
+    expect(await restartedBeforeMatch.enqueueMatchmake(ticket('a'))).toEqual(second);
     const restarted = new LobbyDO(store.ctx, env); await store.ready();
     expect(await restarted.enqueueMatchmake(ticket('a'))).toEqual(second);
     expect(roomStub.initRoom).toHaveBeenCalledTimes(1);
+    expect((roomStub.initRoom as any).mock.calls[0][0].reservedSeats).toEqual({ red: 'a', black: 'b' });
     expect(observer.messages.some((message) => message.type === 'match_found')).toBe(false);
     expect(JSON.stringify(observer.messages)).not.toContain(second.status === 'matched' ? second.roomCode : 'no-room');
+  });
+});
+
+describe('v2.6.0 Security, reserved seats, anti-farming, and time-accurate replay', () => {
+  it('enforces Bearer session auth on player mutations and X-Admin-Key on admin routes', async () => {
+    const store = runtime();
+    const lobby = new LobbyDO(store.ctx, {} as any);
+    await store.ready();
+    const env = {
+      LOBBY: { getByName: () => lobby },
+      GAME_ROOM: { getByName: () => ({ getSummary: async () => null }) },
+      ADMIN_API_KEY: 'secret-admin-v26',
+    } as any;
+
+    const createRes = await app.request(
+      '/api/profile',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'p-auth-1', name: 'Player One' }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { profile: { id: string }; sessionToken: string };
+    expect(created.sessionToken.length).toBeGreaterThan(20);
+
+    const otherRes = await app.request(
+      '/api/profile',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'p-auth-2', name: 'Player Two' }),
+      },
+      env,
+    );
+    const other = (await otherRes.json()) as { sessionToken: string };
+
+    // Missing Bearer token -> 401
+    const unauthCheckin = await app.request(
+      '/api/wallet/checkin',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: 'p-auth-1' }),
+      },
+      env,
+    );
+    expect(unauthCheckin.status).toBe(401);
+
+    // Wrong player's Bearer token -> 403
+    const crossCheckin = await app.request(
+      '/api/wallet/checkin',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${other.sessionToken}`,
+        },
+        body: JSON.stringify({ playerId: 'p-auth-1' }),
+      },
+      env,
+    );
+    expect(crossCheckin.status).toBe(403);
+
+    // Valid Bearer token -> 200
+    const okCheckin = await app.request(
+      '/api/wallet/checkin',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${created.sessionToken}`,
+        },
+        body: JSON.stringify({ playerId: 'p-auth-1' }),
+      },
+      env,
+    );
+    expect(okCheckin.status).toBe(200);
+
+    // Admin route requires ADMIN_API_KEY
+    const unauthAdmin = await app.request('/api/admin/cleanup-e2e', { method: 'POST' }, env);
+    expect(unauthAdmin.status).toBe(403);
+
+    const okAdmin = await app.request(
+      '/api/admin/cleanup-e2e',
+      { method: 'POST', headers: { 'X-Admin-Key': 'secret-admin-v26' } },
+      env,
+    );
+    expect(okAdmin.status).toBe(200);
+  });
+
+  it('keeps outsiders as spectators when reservedSeats is configured', async () => {
+    const lobbyRuntime = runtime();
+    const lobby = new LobbyDO(lobbyRuntime.ctx, {} as any);
+    await lobbyRuntime.ready();
+    for (const id of ['res-red', 'res-black', 'outsider']) {
+      for (let i = 0; i < 3; i++) await lobby.recordNormalGame(id);
+    }
+
+    const roomRuntime = runtime();
+    const room = new GameRoomDO(roomRuntime.ctx, { LOBBY: { getByName: () => lobby } } as any);
+    await roomRuntime.ready();
+    await room.initRoom({
+      code: 'RSV123',
+      hostName: 'Đỏ',
+      hostElo: 1200,
+      gameMode: 'co_up',
+      matchType: 'ranked',
+      timeControl: 'rapid10',
+      revealMode: 'flip',
+      isPublic: false,
+      reservedSeats: { red: 'res-red', black: 'res-black' },
+    });
+
+    const outsiderWs = new Socket();
+    roomRuntime.sockets.push(outsiderWs);
+    await room.webSocketMessage(outsiderWs as any, JSON.stringify(join('outsider')));
+    expect(outsiderWs.state.yourSeat).toBe('spectator');
+    expect(outsiderWs.state.red).toBeNull();
+
+    const redWs = new Socket();
+    roomRuntime.sockets.push(redWs);
+    await room.webSocketMessage(redWs as any, JSON.stringify(join('res-red')));
+    expect(redWs.state.yourSeat).toBe('red');
+
+    const blackWs = new Socket();
+    roomRuntime.sockets.push(blackWs);
+    await room.webSocketMessage(blackWs as any, JSON.stringify(join('res-black')));
+    expect(blackWs.state.yourSeat).toBe('black');
+    expect(blackWs.state.status).toBe('playing');
+  });
+
+  it('caps rated Ranked Elo after 3 games between the same pair within 1 hour', async () => {
+    const lobbyRuntime = runtime();
+    const lobby = new LobbyDO(lobbyRuntime.ctx, {} as any);
+    await lobbyRuntime.ready();
+
+    for (let i = 1; i <= 3; i++) {
+      const r = await lobby.recordMatchResult({
+        ...input,
+        matchId: `pair-match-${i}`,
+        redId: 'farm-a',
+        blackId: 'farm-b',
+      });
+      expect(r.eloSummary.rated).toBe(true);
+    }
+
+    const fourth = await lobby.recordMatchResult({
+      ...input,
+      matchId: 'pair-match-4',
+      redId: 'farm-a',
+      blackId: 'farm-b',
+    });
+    expect(fourth.eloSummary.rated).toBe(false);
+    expect(fourth.eloSummary.reason).toContain('chống cày Elo');
+    expect(fourth.redDelta).toBe(0);
+    expect(fourth.blackDelta).toBe(0);
+  });
+
+  it('records and serves paginated match history and time-accurate replay', async () => {
+    const env = await setup('rapid10', 'casual');
+    await env.send(env.red, { type: 'move', fromR: 9, fromC: 1, toR: 7, toC: 2 });
+    await env.send(env.black, { type: 'resign' });
+
+    const paged = await env.lobby.listMatchesPaged({ playerId: 'red', limit: 1, offset: 0 });
+    expect(paged.total).toBe(1);
+    expect(paged.hasMore).toBe(false);
+    expect(paged.matches[0].hasReplay).toBe(true);
+
+    const fetched = await env.lobby.getMatchReplay(paged.matches[0].id);
+    expect(fetched?.replay?.moves).toHaveLength(1);
+    const snapshots = buildPublicReplaySnapshots(fetched!.replay!);
+    expect(snapshots).toHaveLength(2);
+    // At ply 0, red's horse at (9,1) was face-down so type must be null
+    const initialPiece = snapshots[0].pieces.find((p) => p.row === 9 && p.col === 1)!;
+    expect(initialPiece.faceDown).toBe(true);
+    expect(initialPiece.type).toBeNull();
+    // At ply 1 (game over), final pieces are revealed
+    expect(snapshots[1].over).toBe(true);
   });
 });

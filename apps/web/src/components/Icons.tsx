@@ -135,6 +135,87 @@ export const IconCrown: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+export const BrandLogo: React.FC<IconProps> = ({ size = 38, className }) => {
+  const uid = React.useId().replace(/:/g, '');
+  const bgId = `coup-bg-${uid}`;
+  const woodId = `coup-wood-${uid}`;
+  const ivoryId = `coup-ivory-${uid}`;
+  const rimId = `coup-rim-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 44 44"
+      fill="none"
+      className={className ? `brand-logo ${className}` : 'brand-logo'}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={bgId} x1="4" y1="2" x2="40" y2="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#352112" />
+          <stop offset="55%" stopColor="#1f120a" />
+          <stop offset="100%" stopColor="#120905" />
+        </linearGradient>
+        <radialGradient id={woodId} cx="35%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="#9c6632" />
+          <stop offset="65%" stopColor="#5e3615" />
+          <stop offset="100%" stopColor="#361d09" />
+        </radialGradient>
+        <radialGradient id={ivoryId} cx="36%" cy="30%" r="72%">
+          <stop offset="0%" stopColor="#fffdf6" />
+          <stop offset="68%" stopColor="#f5e6c8" />
+          <stop offset="100%" stopColor="#d9b77c" />
+        </radialGradient>
+        <linearGradient id={rimId} x1="8" y1="6" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f6d68a" />
+          <stop offset="100%" stopColor="#b97b2d" />
+        </linearGradient>
+      </defs>
+
+      {/* Squircle emblem backing */}
+      <rect x="2" y="2" width="40" height="40" rx="11" fill={`url(#${bgId})`} />
+      <rect
+        x="2.5"
+        y="2.5"
+        width="39"
+        height="39"
+        rx="10.5"
+        stroke={`url(#${rimId})`}
+        strokeOpacity="0.45"
+        strokeWidth="1"
+      />
+
+      {/* Back face-down Cờ Úp disc */}
+      <circle cx="16.5" cy="17" r="10.2" fill={`url(#${woodId})`} stroke="#d8a85c" strokeWidth="1.2" />
+      <circle cx="16.5" cy="17" r="7.5" stroke="#c89348" strokeOpacity="0.6" strokeWidth="0.9" strokeDasharray="2.5 2" />
+      <circle cx="16.5" cy="17" r="3" stroke="#e4ba73" strokeOpacity="0.55" strokeWidth="0.9" />
+
+      {/* Front face-up carved General disc */}
+      <circle cx="27.2" cy="26.8" r="11.4" fill="#000000" fillOpacity="0.34" />
+      <circle cx="26.5" cy="26" r="11.2" fill={`url(#${ivoryId})`} stroke={`url(#${rimId})`} strokeWidth="1.4" />
+      <circle cx="26.5" cy="26" r="8.6" stroke="#b32d20" strokeOpacity="0.78" strokeWidth="1" />
+      <text
+        x="26.5"
+        y="30.2"
+        textAnchor="middle"
+        fill="#a82317"
+        fontSize="12.5"
+        fontWeight="900"
+        fontFamily="'Noto Serif SC', 'Songti SC', serif"
+      >
+        帥
+      </text>
+
+      {/* Subtle Liquid Glass top sheen */}
+      <path
+        d="M5 10.5C5 6.91 7.91 4 11.5 4h21C35.8 4 38.5 6.4 39 9.5c-8.5-2.6-20-1.2-34 3.5V10.5Z"
+        fill="#ffffff"
+        fillOpacity="0.11"
+      />
+    </svg>
+  );
+};
+
 /**
  * Heraldic Mascot SVG Emblems (NO chess piece symbols — PRD compliant)
  */

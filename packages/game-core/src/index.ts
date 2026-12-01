@@ -6,3 +6,4 @@ export * from './puzzles.js';
 export * from './elo.js';
 export * from './ranks.js';
 export * from './economy.js';
+export * from './analysis.js';

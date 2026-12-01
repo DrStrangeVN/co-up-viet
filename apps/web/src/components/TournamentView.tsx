@@ -44,11 +44,18 @@ interface TournamentViewProps {
     reason: string;
     movesCount: number;
     playedAt: number;
+    hasReplay?: boolean;
   }>;
+  matchesScope?: 'all' | 'mine';
+  matchesHasMore?: boolean;
+  loadingMoreMatches?: boolean;
   localMatches?: LocalMatchRecord[];
   solvedPuzzles: string[];
   serverStatus: 'unknown' | 'online' | 'offline';
   onChangeLeaderboardMode: (mode: GameMode) => void;
+  onChangeMatchesScope?: (scope: 'all' | 'mine') => void;
+  onLoadMoreMatches?: () => void;
+  onOpenMatchReplay?: (matchId: string) => void;
   onRefresh: () => void;
   onJoinTournament: (id: string) => void;
   onPlayTournament: (id: string) => void;
@@ -77,10 +84,16 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   leaderboard,
   leaderboardMode,
   recentMatches,
+  matchesScope = 'all',
+  matchesHasMore = false,
+  loadingMoreMatches = false,
   localMatches = [],
   solvedPuzzles,
   serverStatus,
   onChangeLeaderboardMode,
+  onChangeMatchesScope,
+  onLoadMoreMatches,
+  onOpenMatchReplay,
   onRefresh,
   onJoinTournament,
   onPlayTournament,
@@ -381,6 +394,24 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
             <section className="glass-bento card-pad">
               <div className="section-head">
                 <h3>Lịch Sử Trận Online</h3>
+                {onChangeMatchesScope && (
+                  <div className="btn-row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`filter-pill${matchesScope === 'all' ? ' active' : ''}`}
+                      onClick={() => onChangeMatchesScope('all')}
+                    >
+                      Tất cả
+                    </button>
+                    <button
+                      type="button"
+                      className={`filter-pill${matchesScope === 'mine' ? ' active' : ''}`}
+                      onClick={() => onChangeMatchesScope('mine')}
+                    >
+                      Của tôi
+                    </button>
+                  </div>
+                )}
               </div>
               {recentMatches.length === 0 ? (
                 <p className="hint-note">Chưa có trận đấu online nào được ghi nhận.</p>
@@ -397,17 +428,38 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                           {formatRelativeTime(m.playedAt)}
                         </div>
                       </div>
-                      <span className="glass-dot-tag">
-                        <span
-                          className="dot"
-                          style={{
-                            background: m.winner ? 'var(--green)' : 'var(--muted)',
-                          }}
-                        />
-                        {m.winner ? 'Hoàn thành' : 'Hòa'}
-                      </span>
+                      <div className="btn-row" style={{ gap: 6 }}>
+                        {m.hasReplay && onOpenMatchReplay && (
+                          <button
+                            type="button"
+                            className="glass-btn slim"
+                            onClick={() => onOpenMatchReplay(m.id)}
+                          >
+                            Xem lại
+                          </button>
+                        )}
+                        <span className="glass-dot-tag">
+                          <span
+                            className="dot"
+                            style={{
+                              background: m.winner ? 'var(--green)' : 'var(--muted)',
+                            }}
+                          />
+                          {m.winner ? 'Hoàn thành' : 'Hòa'}
+                        </span>
+                      </div>
                     </div>
                   ))}
+                  {matchesHasMore && onLoadMoreMatches && (
+                    <button
+                      type="button"
+                      className="glass-btn"
+                      disabled={loadingMoreMatches}
+                      onClick={onLoadMoreMatches}
+                    >
+                      {loadingMoreMatches ? 'Đang tải...' : 'Tải thêm trận đấu'}
+                    </button>
+                  )}
                 </div>
               )}
 

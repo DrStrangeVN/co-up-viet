@@ -18,6 +18,7 @@ import {
   TIME_CONTROLS,
   allLegalMoves,
   applyMove,
+  buildPublicReplaySnapshots,
   createInitialGameState,
   evaluatePublicAdvantage,
   exportMatchJson,
@@ -33,6 +34,7 @@ import {
   type BotLevel,
   type ChestReward,
   type CosmeticSlot,
+  type GameAnalysisReport,
   type GameMode,
   type GameState,
   type LeaderboardEntry,
@@ -41,14 +43,17 @@ import {
   type PuzzleDef,
   type RevealMode,
   type RoomSnapshotPayload,
+  type SanitizedGameState,
   type ServerMessage,
   type Side,
   type TimeControlId,
   type TournamentInfo,
   type WalletState,
 } from '@co-up/game-core';
+import { AnalysisModal } from './components/AnalysisModal.js';
 import { Board } from './components/Board.js';
 import {
+  BrandLogo,
   IconBoard,
   IconBook,
   IconDrop,
@@ -73,10 +78,17 @@ import { ReplayBar } from './components/ReplayBar.js';
 import { SidePanel } from './components/SidePanel.js';
 import { TournamentView, type LocalMatchRecord } from './components/TournamentView.js';
 import { VaultView } from './components/VaultView.js';
-import { computeBotMoveAsync } from './ai/aiClient.js';
+import { analyzeGameAsync, computeBotMoveAsync } from './ai/aiClient.js';
 import { sfx } from './audio/sfx.js';
 import { nativeShare, triggerHaptic } from './native/bridge.js';
-import { ApiError, apiClient, getDefaultServerUrl, setSavedServerUrl, toWsUrl } from './net/apiClient.js';
+import {
+  ApiError,
+  apiClient,
+  clearSessionToken,
+  getDefaultServerUrl,
+  setSavedServerUrl,
+  toWsUrl,
+} from './net/apiClient.js';
 
 type NavTab = 'play' | 'compete' | 'lobby' | 'vault' | 'profile';
 type PlayMode = 'bot' | 'hotseat' | 'online' | 'puzzle';
@@ -410,6 +422,9 @@ export const App: React.FC = () => {
   const [leaderboardMode, setLeaderboardMode] = useState<GameMode>('co_up');
   const [tournaments, setTournaments] = useState<TournamentInfo[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [matchesScope, setMatchesScope] = useState<'all' | 'mine'>('all');
+  const [matchesHasMore, setMatchesHasMore] = useState(false);
+  const [loadingMoreMatches, setLoadingMoreMatches] = useState(false);
   const [recentMatches, setRecentMatches] = useState<
     Array<{
       id: string;
@@ -422,8 +437,22 @@ export const App: React.FC = () => {
       reason: string;
       movesCount: number;
       playedAt: number;
+      hasReplay?: boolean;
     }>
   >([]);
+  const [loadedReplay, setLoadedReplay] = useState<{
+    matchId: string;
+    roomCode: string;
+    redName: string;
+    blackName: string;
+    gameMode: GameMode;
+    snapshots: SanitizedGameState[];
+  } | null>(null);
+  const [analysisState, setAnalysisState] = useState<{
+    open: boolean;
+    loading: boolean;
+    report: GameAnalysisReport | null;
+  }>({ open: false, loading: false, report: null });
   const [activePuzzle, setActivePuzzle] = useState<PuzzleDef>(CO_UP_PUZZLES[0]);
   const [puzzleStep, setPuzzleStep] = useState(0);
   const [puzzleSolvedThisRun, setPuzzleSolvedThisRun] = useState(false);
@@ -519,12 +548,21 @@ export const App: React.FC = () => {
         if (!isCurrent()) return;
         setServerLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
         setServerStatus('online');
-        const [profRes, walRes, tourRes] = await Promise.all([
-          apiClient.upsertProfile(baseUrl, {
+        let profRes: { profile: PlayerProfile };
+        try {
+          profRes = await apiClient.upsertProfile(baseUrl, {
             id: prof.id,
             name: prof.name,
             avatarColor: prof.avatarColor,
-          }),
+          });
+        } catch (upsertErr) {
+          if (upsertErr instanceof ApiError && upsertErr.status === 401) {
+            profRes = await apiClient.getProfile(baseUrl, prof.id);
+          } else {
+            throw upsertErr;
+          }
+        }
+        const [walRes, tourRes] = await Promise.all([
           apiClient.getWallet(baseUrl, prof.id),
           apiClient.listTournaments(baseUrl, prof.id),
         ]);
@@ -551,23 +589,64 @@ export const App: React.FC = () => {
   }, [serverUrl]);
 
   const refreshCompeteData = useCallback(
-    async (modeOverride?: GameMode) => {
+    async (modeOverride?: GameMode, scopeOverride?: 'all' | 'mine') => {
       const targetMode = modeOverride ?? leaderboardMode;
+      const targetScope = scopeOverride ?? matchesScope;
       try {
         const [tourRes, lbRes, mtRes] = await Promise.all([
           apiClient.listTournaments(serverUrl, profile.id),
           apiClient.getLeaderboard(serverUrl, targetMode),
-          apiClient.getMatches(serverUrl, targetMode),
+          apiClient.getMatches(serverUrl, {
+            gameMode: targetMode,
+            playerId: targetScope === 'mine' ? profile.id : undefined,
+            limit: 15,
+            offset: 0,
+          }),
         ]);
         setTournaments(tourRes.tournaments);
         setLeaderboard(lbRes.entries);
         setRecentMatches(mtRes.matches);
+        setMatchesHasMore(Boolean(mtRes.hasMore));
       } catch {
         showToast('Chưa kết nối được Cloudflare để tải dữ liệu thi đấu.');
       }
     },
-    [serverUrl, profile.id, leaderboardMode, showToast],
+    [serverUrl, profile.id, leaderboardMode, matchesScope, showToast],
   );
+
+  const handleChangeMatchesScope = useCallback(
+    (nextScope: 'all' | 'mine') => {
+      setMatchesScope(nextScope);
+      void refreshCompeteData(leaderboardMode, nextScope);
+    },
+    [leaderboardMode, refreshCompeteData],
+  );
+
+  const handleLoadMoreMatches = useCallback(async () => {
+    if (loadingMoreMatches || !matchesHasMore) return;
+    setLoadingMoreMatches(true);
+    try {
+      const nextPage = await apiClient.getMatches(serverUrl, {
+        gameMode: leaderboardMode,
+        playerId: matchesScope === 'mine' ? profile.id : undefined,
+        limit: 15,
+        offset: recentMatches.length,
+      });
+      setRecentMatches((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const merged = [...prev];
+        for (const item of nextPage.matches) {
+          if (!seen.has(item.id)) merged.push(item);
+        }
+        return merged;
+      });
+      setMatchesHasMore(Boolean(nextPage.hasMore));
+    } catch {
+      showToast('Không tải thêm được lịch sử trận đấu.');
+    } finally {
+      setLoadingMoreMatches(false);
+    }
+  }, [loadingMoreMatches, matchesHasMore, serverUrl, leaderboardMode, matchesScope, profile.id, recentMatches.length, showToast]);
 
   useEffect(() => {
     if (navTab === 'compete') void refreshCompeteData();
@@ -613,20 +692,97 @@ export const App: React.FC = () => {
     return () => clearInterval(iv);
   }, [onlineRoom]);
 
-  const liveGame: GameState =
-    playMode === 'online' && onlineRoom ? onlineRoom.game : localGame;
-  const activeViewer =
-    playMode === 'online' && onlineRoom ? onlineRoom.yourSeat : 'red';
+  const isServerReplay = loadedReplay !== null;
+  const liveGame: GameState = isServerReplay
+    ? loadedReplay.snapshots[loadedReplay.snapshots.length - 1]
+    : playMode === 'online' && onlineRoom
+      ? onlineRoom.game
+      : localGame;
+  const activeViewer = isServerReplay
+    ? 'spectator'
+    : playMode === 'online' && onlineRoom
+      ? onlineRoom.yourSeat
+      : 'red';
 
   const displayedGame: GameState = useMemo(() => {
+    if (isServerReplay) {
+      const idx =
+        viewPly === null
+          ? loadedReplay.snapshots.length - 1
+          : Math.max(0, Math.min(viewPly, loadedReplay.snapshots.length - 1));
+      return loadedReplay.snapshots[idx] ?? liveGame;
+    }
     if (viewPly === null || viewPly >= liveGame.log.length) return liveGame;
     if (playMode === 'online') {
       return onlineSnapshotsRef.current[viewPly] ?? liveGame;
     }
     return undoStack[viewPly] ?? liveGame;
-  }, [viewPly, liveGame, playMode, undoStack]);
+  }, [isServerReplay, loadedReplay, viewPly, liveGame, playMode, undoStack]);
 
-  const isReplaying = viewPly !== null && viewPly < liveGame.log.length;
+  const isReplaying =
+    isServerReplay || (viewPly !== null && viewPly < liveGame.log.length);
+
+  const handleOpenMatchReplay = useCallback(
+    async (matchId: string) => {
+      try {
+        const res = await apiClient.getMatchReplay(serverUrl, matchId);
+        if (!res.replay) {
+          showToast('Trận này chưa có dữ liệu biên bản chi tiết.');
+          return;
+        }
+        const snapshots = buildPublicReplaySnapshots(res.replay);
+        setLoadedReplay({
+          matchId: res.match.id,
+          roomCode: res.match.roomCode,
+          redName: res.match.redName,
+          blackName: res.match.blackName,
+          gameMode: res.match.gameMode,
+          snapshots,
+        });
+        setViewPly(snapshots.length - 1);
+        setSelectedId(null);
+        setLegalMoves([]);
+        setHintMove(null);
+        setHintMessage(null);
+        setAnalysisState({ open: false, loading: false, report: null });
+        setNavTab('play');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Không tải được biên bản trận đấu.');
+      }
+    },
+    [serverUrl, showToast],
+  );
+
+  const handleAnalyzeCurrentGame = useCallback(async () => {
+    const timeline: GameState[] = isServerReplay
+      ? loadedReplay.snapshots
+      : playMode === 'online'
+        ? Object.keys(onlineSnapshotsRef.current)
+            .map(Number)
+            .sort((a, b) => a - b)
+            .map((k) => onlineSnapshotsRef.current[k])
+            .filter(Boolean)
+        : [...undoStack, localGame];
+
+    if (timeline.length < 2) {
+      showToast('Cần tối thiểu 1 nước đi hoàn chỉnh để phân tích.');
+      return;
+    }
+    setAnalysisState({ open: true, loading: true, report: null });
+    try {
+      const perspective: Side =
+        playMode === 'online' && onlineRoom?.yourSeat === 'black'
+          ? 'black'
+          : playMode === 'bot'
+            ? humanSide
+            : 'red';
+      const report = await analyzeGameAsync(timeline, perspective);
+      setAnalysisState({ open: true, loading: false, report });
+    } catch {
+      setAnalysisState({ open: false, loading: false, report: null });
+      showToast('Không chạy được phân tích ván đấu.');
+    }
+  }, [isServerReplay, loadedReplay, playMode, onlineRoom, undoStack, localGame, humanSide, showToast]);
 
   const evalData = useMemo(() => {
     if (!showEvalBar || playMode === 'online') return { scoreCp: 0, redWinPct: 50 };
@@ -705,6 +861,8 @@ export const App: React.FC = () => {
       setHintMessage(null);
       setPendingDrawMove(null);
       setViewPly(null);
+      setLoadedReplay(null);
+      setAnalysisState({ open: false, loading: false, report: null });
       setBotThinking(false);
       setPuzzleBanner(null);
       setPuzzleStep(0);
@@ -842,6 +1000,7 @@ export const App: React.FC = () => {
       setHintMessage(null);
       setPendingDrawMove(null);
       setViewPly(null);
+      setLoadedReplay(null);
 
       let retryAttempt = 0;
       const openSocket = () => {
@@ -1706,7 +1865,12 @@ export const App: React.FC = () => {
     newPin: string,
   ): Promise<boolean> => {
     try {
-      await apiClient.authChangePin(serverUrl, { username, oldPin, newPin });
+      await apiClient.authChangePin(serverUrl, {
+        username,
+        oldPin,
+        newPin,
+        playerId: profile.id,
+      });
       showToast(`Đã cập nhật mã PIN mới cho @${username}.`);
       return true;
     } catch (err) {
@@ -1716,6 +1880,7 @@ export const App: React.FC = () => {
   };
 
   const handleLogoutAccount = () => {
+    clearSessionToken(profile.id);
     const guest = createGuestProfile();
     const guestWallet = defaultWallet(guest.id);
     disconnectRoom();
@@ -1749,10 +1914,22 @@ export const App: React.FC = () => {
   const topSide: Side = flipped ? 'red' : 'black';
   const bottomSide: Side = flipped ? 'black' : 'red';
 
-  const activeGameMode: GameMode =
-    playMode === 'online' && onlineRoom ? (onlineRoom.gameMode ?? 'co_up') : liveGame.gameMode ?? gameMode;
+  const activeGameMode: GameMode = isServerReplay
+    ? loadedReplay.gameMode
+    : playMode === 'online' && onlineRoom
+      ? (onlineRoom.gameMode ?? 'co_up')
+      : liveGame.gameMode ?? gameMode;
 
   const sideSeat = (s: Side) => {
+    if (isServerReplay) {
+      return {
+        name: s === 'red' ? loadedReplay.redName : loadedReplay.blackName,
+        elo: 1200,
+        color: s === 'red' ? '#b43222' : '#2e3440',
+        clock: null,
+        frame: 'none' as const,
+      };
+    }
     if (playMode === 'online' && onlineRoom) {
       const seat = s === 'red' ? onlineRoom.red : onlineRoom.black;
       return {
@@ -1907,7 +2084,9 @@ export const App: React.FC = () => {
       {/* Desktop Left Sidebar */}
       <aside className="studio-rail">
         <div className="rail-brand">
-          <div className="rail-crest">將</div>
+          <div className="rail-crest">
+            <BrandLogo size={38} />
+          </div>
           <div>
             <div className="rail-title">Cờ Úp Việt</div>
             <div className="rail-sub">
@@ -1979,7 +2158,7 @@ export const App: React.FC = () => {
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.5.0 · Liquid Glass
+            v2.6.0 · Liquid Glass
           </span>
         </div>
       </aside>
@@ -1987,7 +2166,9 @@ export const App: React.FC = () => {
       {/* Mobile Compact Topbar */}
       <header className="mobile-topbar">
         <div className="mobile-brand">
-          <span className="rail-crest">將</span>
+          <span className="rail-crest">
+            <BrandLogo size={28} />
+          </span>
           <span>Cờ Úp Việt</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2187,6 +2368,39 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
+              {isServerReplay && (
+                <div className="glass-bento replay-banner">
+                  <div className="strip-item">
+                    <span className="dot" style={{ background: 'var(--primary)' }} />
+                    <span>
+                      Biên bản #{loadedReplay.roomCode} · {loadedReplay.redName} vs{' '}
+                      {loadedReplay.blackName}
+                    </span>
+                  </div>
+                  <div className="btn-row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="glass-btn slim"
+                      disabled={analysisState.loading}
+                      onClick={() => void handleAnalyzeCurrentGame()}
+                    >
+                      {analysisState.loading ? 'Đang phân tích...' : 'Phân tích ván'}
+                    </button>
+                    <button
+                      type="button"
+                      className="glass-btn slim"
+                      onClick={() => {
+                        setLoadedReplay(null);
+                        setViewPly(null);
+                        setAnalysisState({ open: false, loading: false, report: null });
+                      }}
+                    >
+                      Thoát xem lại
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Center Board + Eval Bar */}
               <Board
                 game={displayedGame}
@@ -2202,27 +2416,40 @@ export const App: React.FC = () => {
                 showEvalBar={showEvalBar && playMode !== 'online'}
                 evalData={evalData}
                 drawWarnText={pendingDrawMove?.reasonText ?? null}
-                eloSummary={playMode === 'online' ? (onlineRoom?.eloSummary ?? null) : null}
+                eloSummary={!isServerReplay && playMode === 'online' ? (onlineRoom?.eloSummary ?? null) : null}
                 yourSeat={activeViewer}
                 nonRatedNotice={
-                  playMode === 'bot'
-                    ? 'Trận đấu với Bot — Không tính điểm Elo.'
-                    : playMode === 'hotseat'
-                      ? '2 Người tại chỗ — Không tính điểm Elo.'
-                      : null
+                  isServerReplay
+                    ? null
+                    : playMode === 'bot'
+                      ? 'Trận đấu với Bot — Không tính điểm Elo.'
+                      : playMode === 'hotseat'
+                        ? '2 Người tại chỗ — Không tính điểm Elo.'
+                        : null
                 }
                 onConfirmDrawWarn={handleConfirmDrawWarn}
                 onCancelDrawWarn={handleCancelDrawWarn}
                 onSquareTap={handleSquareTap}
-                onNewOrRematch={handleBoardNewOrRematch}
+                onAnalyzeGame={liveGame.log.length > 0 ? () => void handleAnalyzeCurrentGame() : undefined}
+                analyzingGame={analysisState.loading}
+                onNewOrRematch={
+                  isServerReplay
+                    ? () => {
+                        setLoadedReplay(null);
+                        setViewPly(null);
+                      }
+                    : handleBoardNewOrRematch
+                }
                 isReplaying={isReplaying}
                 onExitReplay={handleExitReplay}
                 winActionLabel={
-                  playMode === 'online'
-                    ? 'Đấu lại'
-                    : playMode === 'puzzle'
-                      ? 'Giải lại'
-                      : 'Ván mới'
+                  isServerReplay
+                    ? 'Thoát biên bản'
+                    : playMode === 'online'
+                      ? 'Đấu lại'
+                      : playMode === 'puzzle'
+                        ? 'Giải lại'
+                        : 'Ván mới'
                 }
               />
 
@@ -2277,7 +2504,13 @@ export const App: React.FC = () => {
                 totalPlies={liveGame.log.length}
                 viewPly={viewPly}
                 onChangePly={setViewPly}
-                availablePlies={playMode === 'online' ? Object.keys(onlineSnapshotsRef.current).map(Number) : undefined}
+                availablePlies={
+                  isServerReplay
+                    ? loadedReplay.snapshots.map((_, i) => i)
+                    : playMode === 'online'
+                      ? Object.keys(onlineSnapshotsRef.current).map(Number)
+                      : undefined
+                }
               />
 
               {/* Action Toolbar */}
@@ -2532,10 +2765,16 @@ export const App: React.FC = () => {
             leaderboard={leaderboard}
             leaderboardMode={leaderboardMode}
             recentMatches={recentMatches}
+            matchesScope={matchesScope}
+            matchesHasMore={matchesHasMore}
+            loadingMoreMatches={loadingMoreMatches}
             localMatches={localMatches}
             solvedPuzzles={solvedPuzzles}
             serverStatus={serverStatus}
             onChangeLeaderboardMode={setLeaderboardMode}
+            onChangeMatchesScope={handleChangeMatchesScope}
+            onLoadMoreMatches={() => void handleLoadMoreMatches()}
+            onOpenMatchReplay={(matchId) => void handleOpenMatchReplay(matchId)}
             onRefresh={() => void refreshCompeteData()}
             onJoinTournament={(id) => void handleJoinTournament(id)}
             onPlayTournament={(id) => void handlePlayTournament(id)}
@@ -3131,6 +3370,18 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      <AnalysisModal
+        open={analysisState.open}
+        loading={analysisState.loading}
+        report={analysisState.report}
+        title={isServerReplay ? `Phân tích ván #${loadedReplay.roomCode}` : 'Phân tích sau ván'}
+        onSelectPly={(ply) => {
+          setViewPly(ply);
+          setAnalysisState((prev) => ({ ...prev, open: false }));
+        }}
+        onClose={() => setAnalysisState((prev) => ({ ...prev, open: false }))}
+      />
 
       {toast && <div className="toast">{toast}</div>}
     </div>

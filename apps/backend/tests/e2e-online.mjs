@@ -3,11 +3,19 @@ import assert from 'node:assert/strict';
 
 const BASE_HTTP = process.env.COUP_BACKEND_URL || 'http://127.0.0.1:8787';
 const BASE_WS = BASE_HTTP.replace(/^http/, 'ws');
+const ADMIN_KEY = process.env.COUP_ADMIN_KEY || '';
+const tokens = new Map();
 
-async function jsonReq(path, method = 'GET', body) {
+async function jsonReq(path, method = 'GET', body, tokenOverride) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  const inferredId = body && (body.playerId || body.id);
+  const bearer = tokenOverride ?? (inferredId ? tokens.get(inferredId) : undefined);
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+
   const res = await fetch(`${BASE_HTTP}${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json();
@@ -26,8 +34,25 @@ async function run() {
   const p2Id = `e2e-black-${Date.now()}`;
   const r1 = await jsonReq('/api/profile', 'POST', { id: p1Id, name: 'Kỳ Thủ Đỏ' });
   const r2 = await jsonReq('/api/profile', 'POST', { id: p2Id, name: 'Kỳ Thủ Đen' });
+  assert.ok(r1.sessionToken && r2.sessionToken);
+  tokens.set(p1Id, r1.sessionToken);
+  tokens.set(p2Id, r2.sessionToken);
   assert.equal(r1.profile.elo, 1200);
   assert.equal(r2.profile.elo, 1200);
+
+  // Verify auth checks: unauthenticated checkin -> 401, cross-player token -> 403
+  const unauthRes = await fetch(`${BASE_HTTP}/api/wallet/checkin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId: p1Id }),
+  });
+  assert.equal(unauthRes.status, 401);
+  const crossRes = await fetch(`${BASE_HTTP}/api/wallet/checkin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokens.get(p2Id)}` },
+    body: JSON.stringify({ playerId: p1Id }),
+  });
+  assert.equal(crossRes.status, 403);
 
   console.log('3. Creating online room (capturer reveal mode)...');
   const room = await jsonReq('/api/rooms', 'POST', {
@@ -102,9 +127,13 @@ async function run() {
   assert.equal(p1AfterCasual.profile.rankedUnlocked, false);
 
   console.log('8. Testing 3-game Ranked Lock (403 RANKED_LOCKED -> unlock -> mode isolation -> K=40 Ranked Elo)...');
+  const mmLockedHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${tokens.get(p1Id)}`,
+  };
   const lockedMm = await fetch(`${BASE_HTTP}/api/matchmake`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: mmLockedHeaders,
     body: JSON.stringify({
       playerId: p1Id,
       name: 'Kỳ Thủ Đỏ',
@@ -130,7 +159,8 @@ async function run() {
 
   // co_tuong queue must NOT cross-match co_up ticket
   const p3Id = `e2e-ct-${Date.now()}`;
-  await jsonReq('/api/profile', 'POST', { id: p3Id, name: 'Kỳ Thủ Tướng' });
+  const r3 = await jsonReq('/api/profile', 'POST', { id: p3Id, name: 'Kỳ Thủ Tướng' });
+  tokens.set(p3Id, r3.sessionToken);
   await jsonReq('/api/profile/normal-game', 'POST', { playerId: p3Id });
   await jsonReq('/api/profile/normal-game', 'POST', { playerId: p3Id });
   await jsonReq('/api/profile/normal-game', 'POST', { playerId: p3Id });
@@ -231,17 +261,36 @@ async function run() {
   assert.equal(p1AfterCt.profile.ratings.co_up.elo, 1220, 'co_up Elo must stay isolated');
   assert.equal(p1AfterCt.profile.ratings.co_tuong.elo, 1180);
 
-  // Season Champion badge check on Leaderboard & Profile
-  const champRes = await jsonReq('/api/seasons/award', 'POST', {
-    seasonNumber: 1,
-    gameMode: 'co_up',
-    playerId: p1Id,
+  // Season Champion badge check (admin guard + optional authenticated check)
+  const unauthAward = await fetch(`${BASE_HTTP}/api/seasons/award`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seasonNumber: 1, gameMode: 'co_up', playerId: p1Id }),
   });
-  assert.equal(champRes.champion.label, 'Vô Địch Mùa 1');
+  assert.equal(unauthAward.status, 403);
 
   const lbCoUp = await jsonReq('/api/leaderboard?mode=co_up');
   const redEntry = lbCoUp.entries.find((e) => e.id === p1Id);
-  assert.ok(redEntry && redEntry.elo === 1220 && redEntry.activeChampionLabel === 'Vô Địch Mùa 1');
+  assert.ok(redEntry && redEntry.elo === 1220);
+
+  if (ADMIN_KEY) {
+    const awardRes = await fetch(`${BASE_HTTP}/api/seasons/award`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Key': ADMIN_KEY },
+      body: JSON.stringify({ seasonNumber: 1, gameMode: 'co_up', playerId: p1Id }),
+    });
+    assert.equal(awardRes.status, 200);
+    const champRes = await awardRes.json();
+    assert.equal(champRes.champion.label, 'Vô Địch Mùa 1');
+  }
+
+  // Server replay + paginated match history check
+  const p1History = await jsonReq(`/api/matches?playerId=${encodeURIComponent(p1Id)}&limit=5&offset=0`);
+  assert.ok(p1History.total >= 1 && Array.isArray(p1History.matches));
+  const firstWithReplay = p1History.matches.find((m) => m.hasReplay);
+  assert.ok(firstWithReplay, 'Completed online match should store replay');
+  const replayData = await jsonReq(`/api/matches/${encodeURIComponent(firstWithReplay.id)}/replay`);
+  assert.ok(replayData.replay && Array.isArray(replayData.replay.initialPieces));
 
   const lbCoTuong = await jsonReq('/api/leaderboard?mode=co_tuong');
   const ctEntry = lbCoTuong.entries.find((e) => e.id === p3Id);
@@ -317,12 +366,15 @@ async function run() {
   });
   assert.equal(badPinRes.status, 401);
 
-  const changePinRes = await jsonReq('/api/auth/change-pin', 'POST', {
-    username: acctName,
-    oldPin: '1234',
-    newPin: '5678',
-  });
+  const changePinRes = await jsonReq(
+    '/api/auth/change-pin',
+    'POST',
+    { username: acctName, oldPin: '1234', newPin: '5678' },
+    loginRes.sessionToken,
+  );
   assert.equal(changePinRes.ok, true);
+  assert.ok(changePinRes.sessionToken && changePinRes.sessionToken !== loginRes.sessionToken);
+  tokens.set(p1Id, changePinRes.sessionToken);
 
   const oldPinAfterChange = await fetch(`${BASE_HTTP}/api/auth/login`, {
     method: 'POST',
@@ -336,6 +388,8 @@ async function run() {
     pin: '5678',
   });
   assert.equal(newPinLogin.profile.id, p1Id);
+  assert.ok(newPinLogin.sessionToken);
+  tokens.set(p1Id, newPinLogin.sessionToken);
 
   const proRes = await jsonReq('/api/wallet/activate-plan', 'POST', {
     playerId: p1Id,
@@ -348,9 +402,18 @@ async function run() {
   redWs.close();
   blackWs.close();
 
-  console.log('13. Cleaning up synthetic E2E test records...');
-  const cleaned = await jsonReq('/api/admin/cleanup-e2e', 'POST', {});
-  assert.equal(cleaned.ok, true);
+  console.log('13. Checking admin cleanup route protection...');
+  const unauthCleanup = await fetch(`${BASE_HTTP}/api/admin/cleanup-e2e`, { method: 'POST' });
+  assert.equal(unauthCleanup.status, 403);
+  if (ADMIN_KEY) {
+    const cleanRes = await fetch(`${BASE_HTTP}/api/admin/cleanup-e2e`, {
+      method: 'POST',
+      headers: { 'X-Admin-Key': ADMIN_KEY },
+    });
+    assert.equal(cleanRes.status, 200);
+    const cleaned = await cleanRes.json();
+    assert.equal(cleaned.ok, true);
+  }
   console.log('ALL BACKEND E2E CHECKS PASSED!');
 }
 
