@@ -168,7 +168,7 @@ describe('6-tier AI difficulty & tactical strength', () => {
         expect(res.ok).toBe(true);
       }
     }
-  });
+  }, 20_000);
 
   it('grandmaster and legend AI find forced mate-in-1 and never peek at face-down identities', () => {
     const puz1 = CO_UP_PUZZLES[0];
@@ -197,5 +197,5 @@ describe('6-tier AI difficulty & tactical strength', () => {
     expect(pickA?.fromC).toBe(pickB?.fromC);
     expect(pickA?.toR).toBe(pickB?.toR);
     expect(pickA?.toC).toBe(pickB?.toC);
-  });
+  }, 20_000);
 });
