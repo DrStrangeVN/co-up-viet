@@ -1,0 +1,18 @@
+{
+  "name": "co-up-viet-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "packageManager": "pnpm@10.11.0",
+  "scripts": {
+    "test": "pnpm --filter @co-up/game-core test",
+    "typecheck": "pnpm --filter @co-up/game-core typecheck && pnpm --filter @co-up/backend typecheck && pnpm --filter @co-up/web typecheck",
+    "build:web": "pnpm --filter @co-up/web build && node scripts/sync-web-assets.mjs",
+    "dev:backend": "pnpm --filter @co-up/backend dev",
+    "dev:web": "pnpm --filter @co-up/web dev",
+    "deploy:backend": "pnpm build:web && pnpm --filter @co-up/backend deploy",
+    "sync:assets": "node scripts/sync-web-assets.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

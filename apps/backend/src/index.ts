@@ -1,0 +1,154 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import type { RevealMode, TimeControlId } from '@co-up/game-core';
+import type { Env } from './env.js';
+import { GameRoomDO } from './room-do.js';
+import { LobbyDO } from './lobby-do.js';
+
+export { GameRoomDO, LobbyDO };
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.use(
+  '/api/*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
+app.get('/api/health', (c) => {
+  return c.json({
+    ok: true,
+    service: 'co-up-viet-api',
+    timestamp: Date.now(),
+  });
+});
+
+app.post('/api/profile', async (c) => {
+  const body = (await c.req.json()) as {
+    id?: string;
+    name?: string;
+    avatarColor?: string;
+  };
+  if (!body.id || !body.name) {
+    return c.json({ error: 'Thiếu id hoặc name' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const profile = await lobby.upsertProfile({
+    id: body.id,
+    name: body.name,
+    avatarColor: body.avatarColor,
+  });
+  return c.json({ profile });
+});
+
+app.get('/api/leaderboard', async (c) => {
+  const limit = Number.parseInt(c.req.query('limit') ?? '30', 10) || 30;
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const entries = await lobby.getLeaderboard(limit);
+  return c.json({ entries });
+});
+
+app.get('/api/matches', async (c) => {
+  const limit = Number.parseInt(c.req.query('limit') ?? '20', 10) || 20;
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const matches = await lobby.getRecentMatches(limit);
+  return c.json({ matches });
+});
+
+app.get('/api/rooms', async (c) => {
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const rooms = await lobby.listPublicRooms();
+  return c.json({ rooms });
+});
+
+app.post('/api/rooms', async (c) => {
+  const body = (await c.req.json()) as {
+    hostName?: string;
+    hostElo?: number;
+    timeControl?: TimeControlId;
+    revealMode?: RevealMode;
+    isPublic?: boolean;
+  };
+
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const code = await lobby.generateRoomCode();
+  const timeControl: TimeControlId = body.timeControl ?? 'rapid10';
+  const revealMode: RevealMode = body.revealMode ?? 'flip';
+  const isPublic = body.isPublic ?? true;
+  const hostName = (body.hostName ?? 'Kỳ Thủ').trim().slice(0, 28) || 'Kỳ Thủ';
+  const hostElo = body.hostElo ?? 1200;
+
+  const roomStub = c.env.GAME_ROOM.getByName(code);
+  await roomStub.initRoom({
+    code,
+    hostName,
+    hostElo,
+    timeControl,
+    revealMode,
+    isPublic,
+  });
+
+  await lobby.upsertRoom({
+    code,
+    hostName,
+    hostElo,
+    timeControl,
+    revealMode,
+    isPublic,
+    status: 'waiting',
+    playersCount: 0,
+    spectatorsCount: 0,
+  });
+
+  return c.json({ code, timeControl, revealMode, isPublic });
+});
+
+app.post('/api/matchmake', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    name?: string;
+    elo?: number;
+    avatarColor?: string;
+    timeControl?: TimeControlId;
+    revealMode?: RevealMode;
+  };
+  if (!body.playerId || !body.name) {
+    return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const result = await lobby.enqueueMatchmake({
+    playerId: body.playerId,
+    name: body.name,
+    elo: body.elo ?? 1200,
+    avatarColor: body.avatarColor ?? '#b33724',
+    timeControl: body.timeControl ?? 'rapid10',
+    revealMode: body.revealMode ?? 'flip',
+  });
+  return c.json(result);
+});
+
+app.get('/ws/lobby', async (c) => {
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  return lobby.fetch(c.req.raw);
+});
+
+app.get('/ws/room/:code', async (c) => {
+  const code = c.req.param('code').trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,10}$/.test(code)) {
+    return c.json({ error: 'Mã phòng không hợp lệ.' }, 400);
+  }
+  const room = c.env.GAME_ROOM.getByName(code);
+  return room.fetch(c.req.raw);
+});
+
+app.all('*', async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.text('Not Found', 404);
+});
+
+export default app;

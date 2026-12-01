@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.CoUpViet" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#5D3A16</item>
+        <item name="android:navigationBarColor">#241C14</item>
+    </style>
+</resources>

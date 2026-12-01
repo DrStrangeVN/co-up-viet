@@ -1,0 +1,50 @@
+name: CoUpViet
+options:
+  bundleIdPrefix: vn.drstrange.coupviet
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+targets:
+  CoUpViet-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shared
+        excludes:
+          - "WebAssets/**"
+      - path: Shared/WebAssets
+        type: folder
+        buildPhase: resources
+    info:
+      path: Shared/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: "CoUpViet"
+        PRODUCT_BUNDLE_IDENTIFIER: vn.drstrange.coupviet.macos
+        COMBINE_HIDPI_IMAGES: YES
+
+  CoUpViet-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+        excludes:
+          - "WebAssets/**"
+      - path: Shared/WebAssets
+        type: folder
+        buildPhase: resources
+    info:
+      path: Shared/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: "CoUpViet"
+        PRODUCT_BUNDLE_IDENTIFIER: vn.drstrange.coupviet.ios
+        TARGETED_DEVICE_FAMILY: "1,2"

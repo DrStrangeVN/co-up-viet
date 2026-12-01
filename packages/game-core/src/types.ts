@@ -1,0 +1,178 @@
+export type Side = 'red' | 'black';
+export type ViewerRole = Side | 'spectator';
+
+/**
+ * Piece codes matching Muse.ai v7 + standard Xiangqi/Jieqi:
+ * G = Tướng (General), A = Sĩ (Advisor), E = Tượng (Elephant),
+ * H = Mã (Horse), R = Xe (Chariot), C = Pháo (Cannon), P = Tốt/Chốt (Pawn)
+ */
+export type PieceType = 'G' | 'A' | 'E' | 'H' | 'R' | 'C' | 'P';
+
+export type RevealMode = 'flip' | 'capturer' | 'hide';
+
+export type TimeControlId = 'blitz5' | 'rapid10' | 'classic15' | 'unlimited';
+
+export type BotLevel = 'easy' | 'medium' | 'hard' | 'master';
+
+export interface TimeControlSpec {
+  id: TimeControlId;
+  label: string;
+  initialMs: number;
+  incrementMs: number;
+}
+
+export interface Piece {
+  id: number;
+  side: Side;
+  /** null only in sanitized client payloads when hidden from this viewer */
+  type: PieceType | null;
+  /** Position-derived movement role while face-down */
+  posType: PieceType;
+  faceDown: boolean;
+  row: number;
+  col: number;
+  captured: boolean;
+  capturedBy: Side | null;
+  capSeq: number;
+}
+
+export interface MoveCandidate {
+  r: number;
+  c: number;
+  capId: number | null;
+}
+
+export interface MoveRecord {
+  ply: number;
+  side: Side;
+  fromR: number;
+  fromC: number;
+  toR: number;
+  toC: number;
+  moverPosType: PieceType;
+  moverWasFaceDown: boolean;
+  revealedType: PieceType | null;
+  capturedPieceId: number | null;
+  capturedType: PieceType | null;
+  capturedWasFaceDown: boolean;
+  isCheck: boolean;
+  text: string;
+  fenAfter?: string;
+}
+
+export interface GameState {
+  pieces: Piece[];
+  turn: Side;
+  revealMode: RevealMode;
+  over: boolean;
+  winner: Side | null;
+  winReason: string;
+  log: MoveRecord[];
+  capCounter: number;
+  lastMove: { fr: number; fc: number; tr: number; tc: number } | null;
+  lastFlipId: number | null;
+  noCapPlies: number;
+  posHistory: string[];
+  plyChecks: boolean[];
+  plyMovers: Side[];
+}
+
+export interface SanitizedGameState extends GameState {
+  viewer: ViewerRole;
+}
+
+export interface PlayerProfile {
+  id: string;
+  name: string;
+  avatarColor: string;
+  elo: number;
+  wins: number;
+  losses: number;
+  draws: number;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  avatarColor: string;
+  elo: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  updatedAt: number;
+}
+
+export interface PublicRoomSummary {
+  code: string;
+  hostName: string;
+  hostElo: number;
+  timeControl: TimeControlId;
+  revealMode: RevealMode;
+  isPublic: boolean;
+  status: 'waiting' | 'playing' | 'finished';
+  playersCount: number;
+  spectatorsCount: number;
+  createdAt: number;
+}
+
+export interface RoomSeatInfo {
+  playerId: string;
+  name: string;
+  elo: number;
+  avatarColor: string;
+  connected: boolean;
+  disconnectDeadline: number | null;
+}
+
+export interface RoomSnapshotPayload {
+  code: string;
+  status: 'waiting' | 'playing' | 'finished';
+  timeControl: TimeControlId;
+  revealMode: RevealMode;
+  yourSeat: ViewerRole;
+  red: RoomSeatInfo | null;
+  black: RoomSeatInfo | null;
+  spectatorsCount: number;
+  redTimeMs: number;
+  blackTimeMs: number;
+  lastTickAt: number;
+  drawOfferBy: Side | null;
+  rematchVotes: { red: boolean; black: boolean };
+  game: SanitizedGameState;
+  chat: ChatMessage[];
+}
+
+export interface ChatMessage {
+  id: string;
+  senderName: string;
+  senderSide: ViewerRole;
+  text: string;
+  ts: number;
+}
+
+export type ClientMessage =
+  | { type: 'join'; playerId: string; name: string; elo: number; avatarColor: string; preferSide?: Side | 'spectator' }
+  | { type: 'move'; fromR: number; fromC: number; toR: number; toC: number }
+  | { type: 'offer_draw' }
+  | { type: 'respond_draw'; accept: boolean }
+  | { type: 'resign' }
+  | { type: 'rematch' }
+  | { type: 'chat'; text: string }
+  | { type: 'ping'; ts: number };
+
+export type ServerMessage =
+  | { type: 'room_state'; payload: RoomSnapshotPayload }
+  | { type: 'chat_message'; payload: ChatMessage }
+  | { type: 'error'; message: string; code?: string }
+  | { type: 'pong'; ts: number; serverNow: number };
+
+export interface PuzzleDef {
+  id: string;
+  title: string;
+  difficulty: 'Cơ bản' | 'Trung cấp' | 'Cao thủ';
+  description: string;
+  hint: string;
+  turn: Side;
+  pieces: Piece[];
+  solution: { fromR: number; fromC: number; toR: number; toC: number }[];
+}
