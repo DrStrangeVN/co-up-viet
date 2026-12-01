@@ -231,6 +231,7 @@ export interface RoomSeatInfo {
 
 export interface RoomSnapshotPayload {
   code: string;
+  matchId?: string;
   tournamentId?: string;
   gameMode?: GameMode;
   matchType?: MatchType;
@@ -238,6 +239,7 @@ export interface RoomSnapshotPayload {
   timeControl: TimeControlId;
   revealMode: RevealMode;
   yourSeat: ViewerRole;
+  seatToken?: string;
   red: RoomSeatInfo | null;
   black: RoomSeatInfo | null;
   spectatorsCount: number;
@@ -262,6 +264,7 @@ export interface ChatMessage {
 export type ClientMessage =
   | {
       type: 'join';
+      seatToken?: string;
       playerId: string;
       name: string;
       elo: number;

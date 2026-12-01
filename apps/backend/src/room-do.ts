@@ -21,6 +21,7 @@ import {
   type ViewerRole,
 } from '@co-up/game-core';
 import type { Env } from './env.js';
+import { isClientMessage } from './room-protocol.js';
 
 interface PersistedRoomState {
   code: string;
@@ -41,6 +42,9 @@ interface PersistedRoomState {
   drawOfferBy: Side | null;
   rematchVotes: { red: boolean; black: boolean };
   resultRecorded: boolean;
+  matchId?: string;
+  lobbySyncPending?: boolean;
+  seatTokens?: Partial<Record<Side, string>>;
   eloSummary?: MatchEloSummary | null;
   game: GameState;
   chat: ChatMessage[];
@@ -71,6 +75,12 @@ export class GameRoomDO extends DurableObject<Env> {
         .toArray();
       if (rows.length > 0) {
         this.room = JSON.parse(rows[0].v) as PersistedRoomState;
+        this.room.matchId ??= crypto.randomUUID();
+        this.room.seatTokens ??= {};
+        for (const side of ['red', 'black'] as const) {
+          if (this.room[side]) this.room.seatTokens[side] ??= crypto.randomUUID();
+        }
+        this.saveRoom();
       }
     });
   }
@@ -127,6 +137,8 @@ export class GameRoomDO extends DurableObject<Env> {
       drawOfferBy: null,
       rematchVotes: { red: false, black: false },
       resultRecorded: false,
+      matchId: crypto.randomUUID(),
+      seatTokens: {},
       eloSummary: null,
       game: createInitialGameState(revealMode, undefined, 'red', gameMode),
       chat: [],
@@ -175,28 +187,39 @@ export class GameRoomDO extends DurableObject<Env> {
     let n = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as WsAttachment | null;
-      if (att?.seat === 'spectator') n++;
+      if (ws.readyState === WebSocket.OPEN && att?.playerId && att.seat === 'spectator') n++;
     }
     return n;
   }
 
   private async syncLobby(): Promise<void> {
     if (!this.room) return;
+    this.room.lobbySyncPending = true;
+    this.saveRoom();
+    await this.scheduleNextAlarm();
     const lobby = this.env.LOBBY.getByName('global-lobby');
-    await lobby.upsertRoom({
-      code: this.room.code,
-      hostName: this.room.red?.name ?? this.room.hostName,
-      hostElo: this.room.red?.elo ?? this.room.hostElo,
-      gameMode: this.normalizeMode(),
-      matchType: this.normalizeMatchType(),
-      timeControl: this.room.timeControl,
-      revealMode: this.room.revealMode,
-      isPublic: this.room.isPublic,
-      tournamentId: this.room.tournamentId,
-      status: this.room.status,
-      playersCount: (this.room.red ? 1 : 0) + (this.room.black ? 1 : 0),
-      spectatorsCount: this.countSpectators(),
-    });
+    try {
+      await lobby.upsertRoom({
+        code: this.room.code,
+        hostName: this.room.red?.name ?? this.room.hostName,
+        hostElo: this.room.red?.elo ?? this.room.hostElo,
+        gameMode: this.normalizeMode(),
+        matchType: this.normalizeMatchType(),
+        timeControl: this.room.timeControl,
+        revealMode: this.room.revealMode,
+        isPublic: this.room.isPublic,
+        tournamentId: this.room.tournamentId,
+        status: this.room.status,
+        playersCount: (this.room.red ? 1 : 0) + (this.room.black ? 1 : 0),
+        spectatorsCount: this.countSpectators(),
+      });
+      this.room.lobbySyncPending = false;
+      this.saveRoom();
+      await this.scheduleNextAlarm();
+    } catch (error) {
+      console.error('Lobby sync will be retried', this.room.code, error);
+      await this.scheduleNextAlarm();
+    }
   }
 
   private applyElapsedClock(now: number): boolean {
@@ -231,6 +254,27 @@ export class GameRoomDO extends DurableObject<Env> {
     return false;
   }
 
+  private applyExpiredDeadlines(now: number): boolean {
+    if (!this.room || this.room.status !== 'playing' || this.room.game.over) return false;
+    const room = this.room;
+    const remaining = room.game.turn === 'red' ? room.redTimeMs : room.blackTimeMs;
+    const clockDeadline = room.timeControl === 'unlimited' ? Infinity : room.lastTickAt + remaining;
+    const disconnected = (['red', 'black'] as const)
+      .filter((side) => room[side] && !room[side]!.connected && room[side]!.disconnectDeadline != null)
+      .sort((a, b) => room[a]!.disconnectDeadline! - room[b]!.disconnectDeadline!)[0];
+    const disconnectDeadline = disconnected ? room[disconnected]!.disconnectDeadline! : Infinity;
+    if (disconnected && disconnectDeadline <= now && disconnectDeadline < clockDeadline) {
+      this.applyElapsedClock(disconnectDeadline);
+      room.game.over = true;
+      room.game.winner = otherSide(disconnected);
+      room.game.winReason = `${sideName(disconnected)} mất kết nối quá 60 giây — ${sideName(otherSide(disconnected))} thắng.`;
+      room.status = 'finished';
+      return true;
+    }
+    // Leave the running clock anchored until a legal move or state snapshot commits it.
+    return clockDeadline <= now ? this.applyElapsedClock(now) : false;
+  }
+
   private async scheduleNextAlarm(): Promise<void> {
     if (!this.room) return;
     const deadlines: number[] = [];
@@ -239,7 +283,7 @@ export class GameRoomDO extends DurableObject<Env> {
       if (this.room.timeControl !== 'unlimited') {
         const remaining =
           this.room.game.turn === 'red' ? this.room.redTimeMs : this.room.blackTimeMs;
-        deadlines.push(this.room.lastTickAt + Math.max(500, remaining));
+        deadlines.push(Math.max(Date.now() + 1, this.room.lastTickAt + remaining));
       }
       if (this.room.red && !this.room.red.connected && this.room.red.disconnectDeadline) {
         deadlines.push(this.room.red.disconnectDeadline);
@@ -247,6 +291,10 @@ export class GameRoomDO extends DurableObject<Env> {
       if (this.room.black && !this.room.black.connected && this.room.black.disconnectDeadline) {
         deadlines.push(this.room.black.disconnectDeadline);
       }
+    }
+
+    if (this.room.lobbySyncPending || (this.room.game.over && !this.room.resultRecorded && this.room.red && this.room.black)) {
+      deadlines.push(Date.now() + 5_000);
     }
 
     if (deadlines.length > 0) {
@@ -261,29 +309,35 @@ export class GameRoomDO extends DurableObject<Env> {
     this.room.status = 'finished';
 
     if (!this.room.resultRecorded && this.room.red && this.room.black) {
-      this.room.resultRecorded = true;
+      this.room.matchId ??= crypto.randomUUID();
       this.saveRoom();
-      const lobby = this.env.LOBBY.getByName('global-lobby');
-      const eloRes = await lobby.recordMatchResult({
-        matchId: `${this.room.code}-${Date.now()}`,
-        roomCode: this.room.code,
-        tournamentId: this.room.tournamentId,
-        gameMode: this.normalizeMode(),
-        matchType: this.normalizeMatchType(),
-        redId: this.room.red.playerId,
-        redName: this.room.red.name,
-        blackId: this.room.black.playerId,
-        blackName: this.room.black.name,
-        winner: this.room.game.winner,
-        reason: this.room.game.winReason,
-        movesCount: this.room.game.log.length,
-        timeControl: this.room.timeControl,
-        revealMode: this.room.revealMode,
-      });
-      this.room.red.elo = eloRes.redElo;
-      this.room.black.elo = eloRes.blackElo;
-      this.room.eloSummary = eloRes.eloSummary;
-      this.saveRoom();
+      await this.scheduleNextAlarm();
+      try {
+        const lobby = this.env.LOBBY.getByName('global-lobby');
+        const eloRes = await lobby.recordMatchResult({
+          matchId: this.room.matchId,
+          roomCode: this.room.code,
+          tournamentId: this.room.tournamentId,
+          gameMode: this.normalizeMode(),
+          matchType: this.normalizeMatchType(),
+          redId: this.room.red.playerId,
+          redName: this.room.red.name,
+          blackId: this.room.black.playerId,
+          blackName: this.room.black.name,
+          winner: this.room.game.winner,
+          reason: this.room.game.winReason,
+          movesCount: this.room.game.log.length,
+          timeControl: this.room.timeControl,
+          revealMode: this.room.revealMode,
+        });
+        this.room.red.elo = eloRes.redElo;
+        this.room.black.elo = eloRes.blackElo;
+        this.room.eloSummary = eloRes.eloSummary;
+        this.room.resultRecorded = true;
+        this.saveRoom();
+      } catch (error) {
+        console.error('Match result will be retried', this.room.matchId, error);
+      }
     }
   }
 
@@ -291,6 +345,7 @@ export class GameRoomDO extends DurableObject<Env> {
     const r = this.room!;
     return {
       code: r.code,
+      matchId: r.matchId,
       tournamentId: r.tournamentId,
       gameMode: this.normalizeMode(),
       matchType: this.normalizeMatchType(),
@@ -298,6 +353,7 @@ export class GameRoomDO extends DurableObject<Env> {
       timeControl: r.timeControl,
       revealMode: r.revealMode,
       yourSeat: seat,
+      seatToken: seat === 'spectator' ? undefined : r.seatTokens?.[seat],
       red: r.red,
       black: r.black,
       spectatorsCount: this.countSpectators(),
@@ -339,7 +395,6 @@ export class GameRoomDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
     if (request.headers.get('Upgrade') !== 'websocket') {
       if (!this.room) {
         return Response.json({ error: 'Room not found' }, { status: 404 });
@@ -367,11 +422,18 @@ export class GameRoomDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    // Lobby RPCs yield; keep room transitions ordered across those awaits.
+    await this.ctx.blockConcurrencyWhile(() => this.handleMessage(ws, raw));
+  }
+
+  private async handleMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     if (typeof raw !== 'string' || !this.room) return;
 
     let msg: ClientMessage;
     try {
-      msg = JSON.parse(raw) as ClientMessage;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isClientMessage(parsed)) throw new Error('Invalid message');
+      msg = parsed;
     } catch {
       this.sendError(ws, 'Dữ liệu gửi lên không hợp lệ.');
       return;
@@ -384,15 +446,55 @@ export class GameRoomDO extends DurableObject<Env> {
       return;
     }
 
+    const expired = this.applyExpiredDeadlines(now);
+    if (expired || (this.room.game.over && !this.room.resultRecorded)) {
+      await this.finalizeIfGameOver();
+      this.saveRoom();
+      await this.scheduleNextAlarm();
+      this.broadcastState();
+      await this.syncLobby();
+      if (msg.type !== 'join') return;
+    }
+
     if (msg.type === 'join') {
+      const previous = ws.deserializeAttachment() as WsAttachment | null;
+      if (previous?.playerId && previous.playerId !== msg.playerId) {
+        this.sendError(ws, 'Kết nối đã gắn với một người chơi.', 'ALREADY_JOINED');
+        return;
+      }
+      const existingSide = this.room.red?.playerId === msg.playerId ? 'red' :
+        this.room.black?.playerId === msg.playerId ? 'black' : null;
+      if (existingSide && !(previous?.playerId === msg.playerId && previous.seat === existingSide) &&
+          (!this.room.seatTokens?.[existingSide] || msg.seatToken !== this.room.seatTokens[existingSide])) {
+        this.sendError(ws, 'Thiếu khóa ghế. Hãy dùng thiết bị đã vào phòng hoặc vào xem với hồ sơ khác.', 'SEAT_TOKEN_REQUIRED');
+        ws.close(1008, 'Seat token required');
+        return;
+      }
       const safeName = msg.name.trim().slice(0, 28) || 'Kỳ Thủ';
       const lobby = this.env.LOBBY.getByName('global-lobby');
-      const seatRating = await lobby.getPlayerModeSeatRating(
-        msg.playerId,
-        this.normalizeMode(),
-        safeName,
-        msg.avatarColor || '#b33724',
-      );
+      let seatRating: { elo: number; rankedGames: number; rankedUnlocked: boolean };
+      try {
+        seatRating = await lobby.getPlayerModeSeatRating(
+          msg.playerId, this.normalizeMode(), safeName, msg.avatarColor || '#b33724',
+        );
+      } catch {
+        this.sendError(ws, 'Chưa tải được hồ sơ. Hãy kết nối lại.', 'PROFILE_UNAVAILABLE');
+        ws.close(1013, 'Profile unavailable');
+        return;
+      }
+      // The RPC may have taken us beyond the original disconnect/clock deadline.
+      if (this.applyExpiredDeadlines(Date.now())) {
+        await this.finalizeIfGameOver();
+        this.saveRoom();
+        await this.scheduleNextAlarm();
+        this.broadcastState();
+        await this.syncLobby();
+      }
+      if (this.normalizeMatchType() === 'ranked' && !seatRating.rankedUnlocked && msg.preferSide !== 'spectator' &&
+          this.room.red?.playerId !== msg.playerId && this.room.black?.playerId !== msg.playerId) {
+        this.sendError(ws, 'Cần hoàn thành 3 ván thường trước khi đấu Ranked.', 'RANKED_LOCKED');
+        return;
+      }
       let seat: ViewerRole = 'spectator';
 
       if (this.room.red?.playerId === msg.playerId) {
@@ -400,13 +502,13 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.red.connected = true;
         this.room.red.disconnectDeadline = null;
         this.room.red.name = safeName;
-        this.room.red.elo = seatRating.elo;
+        if (!this.room.game.over) this.room.red.elo = seatRating.elo;
       } else if (this.room.black?.playerId === msg.playerId) {
         seat = 'black';
         this.room.black.connected = true;
         this.room.black.disconnectDeadline = null;
         this.room.black.name = safeName;
-        this.room.black.elo = seatRating.elo;
+        if (!this.room.game.over) this.room.black.elo = seatRating.elo;
       } else if (msg.preferSide !== 'spectator') {
         if (!this.room.red && (msg.preferSide === 'red' || !msg.preferSide)) {
           seat = 'red';
@@ -431,6 +533,10 @@ export class GameRoomDO extends DurableObject<Env> {
         }
       }
 
+      if (seat !== 'spectator') {
+        this.room.seatTokens ??= {};
+        this.room.seatTokens[seat] ??= msg.seatToken ?? crypto.randomUUID();
+      }
       ws.serializeAttachment({
         playerId: msg.playerId,
         name: safeName,
@@ -439,7 +545,7 @@ export class GameRoomDO extends DurableObject<Env> {
 
       if (this.room.red && this.room.black && this.room.status === 'waiting') {
         this.room.status = 'playing';
-        this.room.lastTickAt = now;
+        this.room.lastTickAt = Date.now();
       }
 
       this.saveRoom();
@@ -450,7 +556,10 @@ export class GameRoomDO extends DurableObject<Env> {
     }
 
     const att = ws.deserializeAttachment() as WsAttachment | null;
-    if (!att) return;
+    if (!att?.playerId) {
+      this.sendError(ws, 'Hãy vào phòng trước.', 'NOT_JOINED');
+      return;
+    }
 
     if (msg.type === 'chat') {
       const clean = msg.text.trim().slice(0, 140);
@@ -579,6 +688,10 @@ export class GameRoomDO extends DurableObject<Env> {
 
     if (msg.type === 'rematch') {
       if (!this.room.game.over) return;
+      if (!this.room.resultRecorded || !this.room.red?.connected || !this.room.black?.connected) {
+        this.sendError(ws, 'Đợi ghi kết quả và cả hai người kết nối để tái đấu.', 'REMATCH_NOT_READY');
+        return;
+      }
       this.room.rematchVotes[seat] = true;
       if (this.room.rematchVotes.red && this.room.rematchVotes.black) {
         const tc = TIME_CONTROLS[this.room.timeControl] ?? TIME_CONTROLS.rapid10;
@@ -587,6 +700,8 @@ export class GameRoomDO extends DurableObject<Env> {
         const oldBlack = this.room.black;
         this.room.red = oldBlack;
         this.room.black = oldRed;
+        const oldTokens = this.room.seatTokens;
+        this.room.seatTokens = { red: oldTokens?.black ?? crypto.randomUUID(), black: oldTokens?.red ?? crypto.randomUUID() };
 
         // Update WebSocket attachments for swapped seats
         for (const clientWs of this.ctx.getWebSockets()) {
@@ -605,6 +720,7 @@ export class GameRoomDO extends DurableObject<Env> {
         this.room.drawOfferBy = null;
         this.room.rematchVotes = { red: false, black: false };
         this.room.resultRecorded = false;
+        this.room.matchId = crypto.randomUUID();
         this.room.eloSummary = null;
         this.room.game = createInitialGameState(this.room.revealMode, undefined, 'red', gm);
         await this.scheduleNextAlarm();
@@ -616,17 +732,37 @@ export class GameRoomDO extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(() => this.handleClose(ws));
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    ws.close(1011, 'Connection error');
+    await this.webSocketClose(ws);
+  }
+
+  private async handleClose(ws: WebSocket): Promise<void> {
     if (!this.room) return;
     const att = ws.deserializeAttachment() as WsAttachment | null;
-    if (!att) return;
-
-    const now = Date.now();
-    if (att.seat === 'red' && this.room.red?.playerId === att.playerId) {
-      this.room.red.connected = false;
-      this.room.red.disconnectDeadline = now + DISCONNECT_GRACE_MS;
-    } else if (att.seat === 'black' && this.room.black?.playerId === att.playerId) {
-      this.room.black.connected = false;
-      this.room.black.disconnectDeadline = now + DISCONNECT_GRACE_MS;
+    if (!att?.playerId) return;
+    const side = att.seat;
+    if ((side === 'red' || side === 'black') && this.room[side]?.playerId === att.playerId) {
+      const stillConnected = this.ctx.getWebSockets().some((client) => {
+        const other = client.deserializeAttachment() as WsAttachment | null;
+        return client !== ws && client.readyState === 1 && other?.playerId === att.playerId && other.seat === side;
+      });
+      if (!stillConnected) {
+        if (this.room.status === 'waiting') {
+          this.room[side] = null;
+          if (this.room.seatTokens) delete this.room.seatTokens[side];
+        } else {
+          const player = this.room[side]!;
+          player.connected = false;
+          if (this.room.status === 'playing') {
+            player.disconnectDeadline ??= Date.now() + DISCONNECT_GRACE_MS;
+          }
+          this.room.rematchVotes[side] = false;
+        }
+      }
     }
     this.saveRoom();
     await this.scheduleNextAlarm();
@@ -635,40 +771,18 @@ export class GameRoomDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    if (!this.room || this.room.status !== 'playing' || this.room.game.over) return;
-    const now = Date.now();
-
-    let changed = this.applyElapsedClock(now);
-    if (!changed) {
-      if (
-        this.room.red &&
-        !this.room.red.connected &&
-        this.room.red.disconnectDeadline &&
-        now >= this.room.red.disconnectDeadline
-      ) {
-        this.room.game.over = true;
-        this.room.game.winner = 'black';
-        this.room.game.winReason = 'Đỏ mất kết nối quá 60 giây — Đen thắng.';
-        changed = true;
-      } else if (
-        this.room.black &&
-        !this.room.black.connected &&
-        this.room.black.disconnectDeadline &&
-        now >= this.room.black.disconnectDeadline
-      ) {
-        this.room.game.over = true;
-        this.room.game.winner = 'red';
-        this.room.game.winReason = 'Đen mất kết nối quá 60 giây — Đỏ thắng.';
-        changed = true;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.room) return;
+      const changed = this.applyExpiredDeadlines(Date.now());
+      if (changed || (this.room.game.over && !this.room.resultRecorded)) {
+        await this.finalizeIfGameOver();
+        this.saveRoom();
+        this.broadcastState();
+        await this.syncLobby();
+      } else if (this.room.lobbySyncPending) {
+        await this.syncLobby();
       }
-    }
-
-    if (changed) {
-      await this.finalizeIfGameOver();
-      this.saveRoom();
-      this.broadcastState();
-      await this.syncLobby();
-    }
-    await this.scheduleNextAlarm();
+      await this.scheduleNextAlarm();
+    });
   }
 }

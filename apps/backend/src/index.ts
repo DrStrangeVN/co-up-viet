@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { TIME_CONTROLS } from '@co-up/game-core';
 import type { CosmeticSlot, GameMode, MatchType, RevealMode, TimeControlId } from '@co-up/game-core';
 import type { Env } from './env.js';
 import { GameRoomDO } from './room-do.js';
@@ -22,6 +23,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'co-up-viet-api',
+    version: '2.5.0',
     timestamp: Date.now(),
   });
 });
@@ -143,6 +145,10 @@ app.post('/api/rooms', async (c) => {
     isPublic?: boolean;
   };
 
+  if ((body.timeControl !== undefined && !Object.hasOwn(TIME_CONTROLS, body.timeControl)) ||
+      (body.revealMode !== undefined && !['flip', 'capturer', 'hide'].includes(body.revealMode))) {
+    return c.json({ error: 'Đồng hồ hoặc chế độ lật quân không hợp lệ.' }, 400);
+  }
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const code = await lobby.generateRoomCode();
   const gameMode: GameMode = body.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
@@ -194,6 +200,10 @@ app.post('/api/matchmake', async (c) => {
   };
   if (!body.playerId || !body.name) {
     return c.json({ error: 'Thiếu playerId hoặc name' }, 400);
+  }
+  if ((body.timeControl !== undefined && !Object.hasOwn(TIME_CONTROLS, body.timeControl)) ||
+      (body.revealMode !== undefined && !['flip', 'capturer', 'hide'].includes(body.revealMode))) {
+    return c.json({ error: 'Đồng hồ hoặc chế độ lật quân không hợp lệ.' }, 400);
   }
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const result = await lobby.enqueueMatchmake({

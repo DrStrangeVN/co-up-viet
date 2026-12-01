@@ -66,6 +66,14 @@ export interface MatchResultInput {
   revealMode: RevealMode;
 }
 
+export interface RecordedMatchResult {
+  redElo: number;
+  blackElo: number;
+  redDelta: number;
+  blackDelta: number;
+  eloSummary: MatchEloSummary;
+}
+
 interface StoredQuests {
   day: string;
   items: Record<string, { progress: number; claimed: boolean }>;
@@ -132,6 +140,12 @@ export class LobbyDO extends DurableObject<Env> {
           spectators_count INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS match_assignments (
+          player_id TEXT PRIMARY KEY,
+          room_code TEXT NOT NULL,
+          game_mode TEXT NOT NULL,
+          expires_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS matches (
           id TEXT PRIMARY KEY,
@@ -215,6 +229,7 @@ export class LobbyDO extends DurableObject<Env> {
         `ALTER TABLE rooms ADD COLUMN match_type TEXT NOT NULL DEFAULT 'casual'`,
         `ALTER TABLE matches ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'co_up'`,
         `ALTER TABLE matches ADD COLUMN match_type TEXT NOT NULL DEFAULT 'casual'`,
+        `ALTER TABLE matches ADD COLUMN result_json TEXT`,
         `ALTER TABLE tournaments ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'co_up'`,
         `ALTER TABLE player_wallets ADD COLUMN pro_plan TEXT NOT NULL DEFAULT 'none'`,
         `ALTER TABLE player_wallets ADD COLUMN ad_free INTEGER NOT NULL DEFAULT 0`,
@@ -239,6 +254,7 @@ export class LobbyDO extends DurableObject<Env> {
       deletedTours += res.rowsWritten;
     }
 
+    this.ctx.storage.sql.exec(`DELETE FROM match_assignments WHERE player_id LIKE 'e2e-%' OR player_id LIKE 'test-%'`);
     const pDel = this.ctx.storage.sql.exec(
       `DELETE FROM players WHERE id LIKE 'e2e-%' OR id LIKE 'test-%'`,
     );
@@ -559,10 +575,10 @@ export class LobbyDO extends DurableObject<Env> {
     gameMode: GameMode,
     name?: string,
     avatarColor?: string,
-  ): Promise<{ elo: number; rankedGames: number }> {
+  ): Promise<{ elo: number; rankedGames: number; rankedUnlocked: boolean }> {
     const row = this.ensurePlayerRow(id, name, avatarColor);
     const stats = this.getModeStatsFromRow(row, gameMode);
-    return { elo: stats.elo, rankedGames: stats.rankedGames };
+    return { elo: stats.elo, rankedGames: stats.rankedGames, rankedUnlocked: isRankedUnlocked(row.normal_games) };
   }
 
   async recordNormalGame(id: string, name?: string, avatarColor?: string): Promise<PlayerProfile> {
@@ -894,7 +910,11 @@ export class LobbyDO extends DurableObject<Env> {
     this.broadcastLobbyUpdate();
   }
 
-  async enqueueMatchmake(input: {
+  async enqueueMatchmake(input: Parameters<LobbyDO['enqueueMatchmakeOnce']>[0]) {
+    return this.ctx.blockConcurrencyWhile(() => this.enqueueMatchmakeOnce(input));
+  }
+
+  private async enqueueMatchmakeOnce(input: {
     playerId: string;
     name: string;
     elo?: number;
@@ -922,6 +942,11 @@ export class LobbyDO extends DurableObject<Env> {
     const now = Date.now();
     const gameMode: GameMode = input.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
     const revealMode: RevealMode = gameMode === 'co_tuong' ? 'flip' : input.revealMode;
+    this.ctx.storage.sql.exec(`DELETE FROM match_assignments WHERE expires_at <= ?`, now);
+    const assigned = this.ctx.storage.sql.exec<{ room_code: string; game_mode: GameMode }>(
+      `SELECT room_code, game_mode FROM match_assignments WHERE player_id = ?`, input.playerId,
+    ).toArray()[0];
+    if (assigned) return { status: 'matched', roomCode: assigned.room_code, gameMode: assigned.game_mode };
     const playerRow = this.ensurePlayerRow(input.playerId, input.name, input.avatarColor);
 
     if (!isRankedUnlocked(playerRow.normal_games)) {
@@ -999,6 +1024,15 @@ export class LobbyDO extends DurableObject<Env> {
         isPublic: false,
       });
 
+      this.ctx.storage.transactionSync(() => {
+        for (const playerId of [opponent.playerId, input.playerId]) {
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO match_assignments (player_id, room_code, game_mode, expires_at) VALUES (?, ?, ?, ?)`,
+            playerId, code, gameMode, Date.now() + 5 * 60_000,
+          );
+        }
+      });
+
       await this.upsertRoom({
         code,
         hostName: opponent.name,
@@ -1012,20 +1046,6 @@ export class LobbyDO extends DurableObject<Env> {
         playersCount: 0,
         spectatorsCount: 0,
       });
-
-      const matchMsg = JSON.stringify({
-        type: 'match_found',
-        roomCode: code,
-        gameMode,
-        targetPlayerIds: [opponent.playerId, input.playerId],
-      });
-      for (const ws of this.ctx.getWebSockets()) {
-        try {
-          ws.send(matchMsg);
-        } catch {
-          // ignore
-        }
-      }
 
       return { status: 'matched', roomCode: code, gameMode };
     }
@@ -1054,22 +1074,32 @@ export class LobbyDO extends DurableObject<Env> {
 
   async cancelMatchmake(playerId: string): Promise<void> {
     this.queue = this.queue.filter((q) => q.playerId !== playerId);
+    this.ctx.storage.sql.exec(`DELETE FROM match_assignments WHERE player_id = ?`, playerId);
   }
 
-  async recordMatchResult(
-    input: MatchResultInput,
-  ): Promise<{
-    redElo: number;
-    blackElo: number;
-    redDelta: number;
-    blackDelta: number;
-    eloSummary: MatchEloSummary;
-  }> {
+  async recordMatchResult(input: MatchResultInput): Promise<RecordedMatchResult> {
+    return this.ctx.storage.transactionSync(() => this.recordMatchResultOnce(input));
+  }
+
+  private saveMatchResult(matchId: string, result: RecordedMatchResult): RecordedMatchResult {
+    this.ctx.storage.sql.exec(`UPDATE matches SET result_json = ? WHERE id = ?`, JSON.stringify(result), matchId);
+    return result;
+  }
+
+  private recordMatchResultOnce(input: MatchResultInput): RecordedMatchResult {
+    const previous = this.ctx.storage.sql.exec<{ result_json: string | null }>(
+      `SELECT result_json FROM matches WHERE id = ?`, input.matchId,
+    ).toArray()[0];
+    if (previous) {
+      if (!previous.result_json) throw new Error('Legacy match already recorded');
+      return JSON.parse(previous.result_json) as RecordedMatchResult;
+    }
     const now = Date.now();
     const gameMode: GameMode = input.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
     const matchType: MatchType =
       input.matchType ?? (input.tournamentId ? 'swiss' : 'casual');
 
+    this.ctx.storage.sql.exec(`DELETE FROM match_assignments WHERE room_code = ?`, input.roomCode);
     const redRow = this.ensurePlayerRow(input.redId, input.redName);
     const blackRow = this.ensurePlayerRow(input.blackId, input.blackName);
     const redStats = this.getModeStatsFromRow(redRow, gameMode);
@@ -1116,7 +1146,7 @@ export class LobbyDO extends DurableObject<Env> {
         now,
         input.blackId,
       );
-      return {
+      return this.saveMatchResult(input.matchId, {
         redElo: redStats.elo,
         blackElo: blackStats.elo,
         redDelta: 0,
@@ -1127,7 +1157,7 @@ export class LobbyDO extends DurableObject<Env> {
           gameMode,
           matchType,
         },
-      };
+      });
     }
 
     const eloRes = calculateEloUpdate(
@@ -1219,7 +1249,7 @@ export class LobbyDO extends DurableObject<Env> {
       );
     }
 
-    return {
+    return this.saveMatchResult(input.matchId, {
       redElo: eloRes.newRedElo,
       blackElo: eloRes.newBlackElo,
       redDelta: eloRes.redDelta,
@@ -1257,7 +1287,7 @@ export class LobbyDO extends DurableObject<Env> {
           rankDirection: eloRes.blackRankChange.direction,
         },
       },
-    };
+    });
   }
 
   private ensureWalletRow(playerId: string): {

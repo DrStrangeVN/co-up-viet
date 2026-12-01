@@ -1,3 +1,4 @@
+import { connectWs } from './ws-client.mjs';
 import assert from 'node:assert/strict';
 
 const BASE_HTTP = process.env.COUP_BACKEND_URL || 'http://127.0.0.1:8787';
@@ -14,64 +15,6 @@ async function jsonReq(path, method = 'GET', body) {
   return data;
 }
 
-function connectWs(url) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
-    const messages = [];
-    const waiters = [];
-
-    ws.addEventListener('message', (ev) => {
-      const parsed = JSON.parse(String(ev.data));
-      messages.push(parsed);
-      while (waiters.length > 0) {
-        const w = waiters[0];
-        if (w.predicate(parsed)) {
-          waiters.shift();
-          w.resolve(parsed);
-          return;
-        }
-        break;
-      }
-    });
-
-    ws.addEventListener('open', () => {
-      resolve({
-        ws,
-        send(obj) {
-          ws.send(JSON.stringify(obj));
-        },
-        waitFor(predicate, timeoutMs = 5000) {
-          const existing = messages.find(predicate);
-          if (existing) {
-            messages.splice(messages.indexOf(existing), 1);
-            return Promise.resolve(existing);
-          }
-          return new Promise((res, rej) => {
-            const timer = setTimeout(() => {
-              const idx = waiters.findIndex((x) => x.resolve === res);
-              if (idx >= 0) waiters.splice(idx, 1);
-              rej(new Error(`Timeout waiting for WS message (${timeoutMs}ms)`));
-            }, timeoutMs);
-            waiters.push({
-              predicate,
-              resolve: (val) => {
-                clearTimeout(timer);
-                const idx = messages.indexOf(val);
-                if (idx >= 0) messages.splice(idx, 1);
-                res(val);
-              },
-            });
-          });
-        },
-        close() {
-          ws.close();
-        },
-      });
-    });
-
-    ws.addEventListener('error', (err) => reject(err));
-  });
-}
 
 async function run() {
   console.log('1. Checking /api/health...');
@@ -225,6 +168,8 @@ async function run() {
   });
   assert.equal(mmCu2.status, 'matched');
   assert.equal(mmCu2.gameMode, 'co_up');
+  const firstPollerMatch = await jsonReq('/api/matchmake', 'POST', { playerId: p1Id, name: 'Kỳ Thủ Đỏ', gameMode: 'co_up', timeControl: 'rapid10', revealMode: 'flip' });
+  assert.equal(firstPollerMatch.roomCode, mmCu2.roomCode, 'Both ranked pollers must receive the same room');
   await jsonReq('/api/matchmake/cancel', 'POST', { playerId: p3Id });
 
   // Join Ranked Cờ Úp room & verify K=40 Elo via leave_forfeit
