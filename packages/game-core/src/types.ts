@@ -309,6 +309,9 @@ export interface PuzzleDef {
   rewardCoins: number;
   goalType: 'mate' | 'tactic';
   description: string;
+  /** Tier 1 hint: tactical direction without revealing exact coordinates (-20% reward) */
+  strategicHint: string;
+  /** Tier 2 hint: exact 1-based move guidance (-50% reward) */
   hint: string;
   turn: Side;
   pieces: Piece[];
@@ -318,6 +321,35 @@ export interface PuzzleDef {
    * - length 3: [playerMove1, opponentForcedReply, playerMove2] (mate-in-2)
    */
   solution: PuzzleMove[];
+}
+
+export interface PlayerRetentionStats {
+  currentWinStreak: number;
+  bestWinStreak: number;
+  botGames: number;
+  botWins: number;
+  highestBotBeaten: BotLevel | null;
+}
+
+export interface PersonalMatchRecord {
+  id: string;
+  gameMode: GameMode;
+  opponentLabel: string;
+  botLevel?: BotLevel | null;
+  playerSide: Side;
+  winner: Side | null;
+  reason: string;
+  movesCount: number;
+  playedAt: number;
+  replay?: MatchReplayPayload | null;
+}
+
+export interface CloudBackupPayload {
+  version: 1;
+  updatedAt: number;
+  solvedPuzzles: string[];
+  stats: PlayerRetentionStats;
+  localMatches: PersonalMatchRecord[];
 }
 
 export interface MatchReplayInitialPiece {

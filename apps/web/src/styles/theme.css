@@ -2294,6 +2294,154 @@ html.is-macos .studio-rail {
   color: var(--rose);
 }
 
+/* =========================================================================
+   v2.7.0 Onboarding, 30s Flip Guide, Weekly Journey, Drop Rates & Recovery
+   ========================================================================= */
+.onboarding-card {
+  max-width: 520px;
+  width: min(94vw, 520px);
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.onboarding-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.onboarding-choice {
+  text-align: left;
+  padding: 12px;
+  border-radius: var(--r-sheet);
+  background: var(--field-bg);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.onboarding-choice.active {
+  background: var(--primary-frosted);
+  border-color: var(--primary-rim);
+}
+
+.guide-step-card {
+  padding: 12px;
+  border-radius: var(--r-sheet);
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.drop-rate-list {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-tile);
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+  font-size: 12px;
+}
+
+.drop-rate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.weekly-journey-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.weekly-stage-card {
+  padding: 12px;
+  border-radius: var(--r-sheet);
+  background: var(--field-bg);
+  border: 0.5px solid var(--line);
+}
+
+.weekly-stage-card.claimed {
+  opacity: 0.78;
+}
+
+.cloud-status-box {
+  padding: 10px 12px;
+}
+
+.recovery-code-banner {
+  padding: 12px;
+  border-radius: var(--r-sheet);
+  background: var(--primary-frosted);
+  border: 1px solid var(--primary-rim);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.recovery-code-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--modal-bg);
+  border: 0.5px solid var(--line-strong);
+}
+
+.recovery-code-value code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.stat-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table-scroll .table {
+  min-width: 480px;
+}
+
+.pro-board-tag {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+@media (max-width: 720px) {
+  .onboarding-choice-grid,
+  .weekly-journey-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .stat-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 
 @media (prefers-reduced-motion: reduce) {
   .piece, .board-plane, .lm::after {

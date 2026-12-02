@@ -217,7 +217,7 @@ export const BrandLogo: React.FC<IconProps> = ({ size = 38, className }) => {
 };
 
 /**
- * Heraldic Mascot SVG Emblems (NO chess piece symbols — PRD compliant)
+ * Heraldic Mascot SVG Emblems (NO chess piece symbols)
  */
 export const MascotEmblem: React.FC<{ frame: AvatarFrameId; size?: number }> = ({
   frame,

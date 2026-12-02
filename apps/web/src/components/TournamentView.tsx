@@ -5,28 +5,22 @@ import {
   PUZZLE_CATEGORIES,
   PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
+  normalizeSolvedPuzzles,
   sideName,
   type GameMode,
   type LeaderboardEntry,
+  type PersonalMatchRecord,
   type PlayerProfile,
   type PuzzleCategory,
   type PuzzleDef,
   type PuzzleDifficulty,
+  type RevealMode,
   type Side,
   type TournamentInfo,
 } from '@co-up/game-core';
 import { RankBadge } from './RankBadge.js';
 
-export interface LocalMatchRecord {
-  id: string;
-  gameMode: GameMode;
-  opponentLabel: string;
-  playerSide: Side;
-  winner: Side | null;
-  reason: string;
-  movesCount: number;
-  playedAt: number;
-}
+export type LocalMatchRecord = PersonalMatchRecord;
 
 interface TournamentViewProps {
   profile: PlayerProfile;
@@ -56,9 +50,11 @@ interface TournamentViewProps {
   onChangeMatchesScope?: (scope: 'all' | 'mine') => void;
   onLoadMoreMatches?: () => void;
   onOpenMatchReplay?: (matchId: string) => void;
+  onOpenLocalReplay?: (record: LocalMatchRecord) => void;
   onRefresh: () => void;
   onJoinTournament: (id: string) => void;
   onPlayTournament: (id: string) => void;
+  onPracticeTournamentBot?: (gameMode: GameMode, revealMode: RevealMode) => void;
   onStartPuzzle: (puz: PuzzleDef) => void;
 }
 
@@ -74,8 +70,8 @@ function formatRelativeTime(ts: number): string {
 
 function matchTypeLabel(raw?: string): string {
   if (raw === 'ranked') return 'Ranked';
-  if (raw === 'tournament') return 'Giải đấu';
-  return 'Tự do';
+  if (raw === 'swiss' || raw === 'tournament') return 'Giải Swiss';
+  return 'Tùy chọn';
 }
 
 export const TournamentView: React.FC<TournamentViewProps> = ({
@@ -94,9 +90,11 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   onChangeMatchesScope,
   onLoadMoreMatches,
   onOpenMatchReplay,
+  onOpenLocalReplay,
   onRefresh,
   onJoinTournament,
   onPlayTournament,
+  onPracticeTournamentBot,
   onStartPuzzle,
 }) => {
   const [subTab, setSubTab] = useState<'tournaments' | 'leaderboard' | 'puzzles'>('tournaments');
@@ -105,15 +103,20 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   const [catFilter, setCatFilter] = useState<PuzzleCategory | 'all'>('all');
   const [unsolvedOnly, setUnsolvedOnly] = useState(false);
 
+  const normalizedSolved = useMemo(
+    () => normalizeSolvedPuzzles(solvedPuzzles),
+    [solvedPuzzles],
+  );
+
   const filteredPuzzles = useMemo(
     () =>
       CO_UP_PUZZLES.filter((p) => {
         if (diffFilter !== 'all' && p.difficulty !== diffFilter) return false;
         if (catFilter !== 'all' && p.category !== catFilter) return false;
-        if (unsolvedOnly && solvedPuzzles.includes(p.id)) return false;
+        if (unsolvedOnly && normalizedSolved.includes(p.id)) return false;
         return true;
       }),
-    [diffFilter, catFilter, unsolvedOnly, solvedPuzzles],
+    [diffFilter, catFilter, unsolvedOnly, normalizedSolved],
   );
 
   const diffDotColor = (d: PuzzleDifficulty) => {
@@ -124,15 +127,15 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
   };
 
   const handleRandomPuzzle = () => {
-    const pool = filteredPuzzles.filter((p) => !solvedPuzzles.includes(p.id));
-    const list = pool.length > 0 ? pool : filteredPuzzles.length > 0 ? filteredPuzzles : CO_UP_PUZZLES;
+    const pool = filteredPuzzles.filter((p) => !normalizedSolved.includes(p.id));
+    const list =
+      pool.length > 0 ? pool : filteredPuzzles.length > 0 ? filteredPuzzles : CO_UP_PUZZLES;
     const picked = list[Math.floor(Math.random() * list.length)];
     if (picked) onStartPuzzle(picked);
   };
 
   const top3 = leaderboard.slice(0, 3);
   const myIndex = leaderboard.findIndex((e) => e.id === profile.id);
-  const hasRealGames = leaderboard.some((e) => e.wins + e.draws + e.losses > 0);
 
   return (
     <div className="page-section">
@@ -142,7 +145,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           className={`seg-btn${subTab === 'tournaments' ? ' active' : ''}`}
           onClick={() => setSubTab('tournaments')}
         >
-          Giải Swiss (12:00 · 19:00 · 21:00)
+          Giải Swiss (4 khung giờ)
         </button>
         <button
           type="button"
@@ -156,7 +159,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           className={`seg-btn${subTab === 'puzzles' ? ' active' : ''}`}
           onClick={() => setSubTab('puzzles')}
         >
-          Cờ Thế ({solvedPuzzles.length}/{CO_UP_PUZZLES.length})
+          Cờ Thế ({normalizedSolved.length}/{CO_UP_PUZZLES.length})
         </button>
       </div>
 
@@ -165,7 +168,9 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           <div className="glass-bento strip-row">
             <div className="strip-item">
               <span className="dot" style={{ background: 'var(--green)' }} />
-              <span>Lịch Swiss hằng ngày: 12:00 Trưa · 19:00 Tối · 21:00 Cao Thủ</span>
+              <span>
+                Lịch Swiss hằng ngày: Cờ Úp 12:00 · 19:00 · 21:00 | Cờ Tướng 20:00
+              </span>
             </div>
             <button type="button" className="glass-btn slim" onClick={onRefresh}>
               Làm mới
@@ -184,106 +189,130 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
             <div className="tour-grid">
               {tournaments.map((t) => {
                 const gm = t.gameMode ?? 'co_up';
+                const waitingForPlayers = t.participantsCount < 2;
                 return (
-                <article key={t.id} className="glass-bento tour-card">
-                  <div className="tour-top">
-                    <div className="btn-row" style={{ gap: 6 }}>
-                      <span className="glass-dot-tag">
-                        <span className="dot" style={{ background: 'var(--green)' }} />
-                        {t.format}
-                      </span>
-                      <span className="glass-dot-tag compact">
-                        {GAME_MODE_LABELS[gm]} · Tính Elo
+                  <article key={t.id} className="glass-bento tour-card">
+                    <div className="tour-top">
+                      <div className="btn-row" style={{ gap: 6 }}>
+                        <span className="glass-dot-tag">
+                          <span
+                            className="dot"
+                            style={{
+                              background: waitingForPlayers ? 'var(--amber)' : 'var(--green)',
+                            }}
+                          />
+                          {t.format}
+                        </span>
+                        <span className="glass-dot-tag compact">
+                          {GAME_MODE_LABELS[gm]} · Tính Elo
+                        </span>
+                      </div>
+                      <div className="prize-box">
+                        <span className="glass-dot-tag">
+                          <span className="dot" style={{ background: 'var(--amber)' }} />
+                          {t.prizeCoins} Xu
+                        </span>
+                        <span className="glass-dot-tag">
+                          <span className="dot" style={{ background: 'var(--primary)' }} />
+                          {t.prizeGems} Ngọc
+                        </span>
+                      </div>
+                    </div>
+                    <h3>{t.name}</h3>
+                    <p className="hint-note">{t.subtitle}</p>
+                    <div className="tour-meta">
+                      <span>{TIME_CONTROLS[t.timeControl]?.label ?? t.timeControl}</span>
+                      <span>
+                        {t.participantsCount === 0
+                          ? 'Đang mở ghi danh · 0 người tham gia (cần tối thiểu 2 kỳ thủ)'
+                          : t.participantsCount === 1
+                            ? 'Đang chờ thêm kỳ thủ (1/2 để bắt đầu ghép bàn)'
+                            : `${t.participantsCount} kỳ thủ đã ghi danh`}
                       </span>
                     </div>
-                    <div className="prize-box">
-                      <span className="glass-dot-tag">
-                        <span className="dot" style={{ background: 'var(--amber)' }} />
-                        {t.prizeCoins} Xu
-                      </span>
-                      <span className="glass-dot-tag">
-                        <span className="dot" style={{ background: 'var(--primary)' }} />
-                        {t.prizeGems} Ngọc
-                      </span>
-                    </div>
-                  </div>
-                  <h3>{t.name}</h3>
-                  <p className="hint-note">{t.subtitle}</p>
-                  <div className="tour-meta">
-                    <span>{TIME_CONTROLS[t.timeControl]?.label ?? t.timeControl}</span>
-                    <span>{t.participantsCount} kỳ thủ đã ghi danh</span>
-                  </div>
-                  <div className="btn-row">
-                    {!t.joined ? (
-                      <button
-                        type="button"
-                        className="glass-cta"
-                        onClick={() => onJoinTournament(t.id)}
-                      >
-                        Ghi danh miễn phí
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="glass-cta"
-                        onClick={() => onPlayTournament(t.id)}
-                      >
-                        Ghép bàn Swiss ngay
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="glass-btn"
-                      onClick={() => setExpandedId(expandedId === t.id ? null : t.id)}
-                    >
-                      {expandedId === t.id ? 'Ẩn bảng điểm' : 'Bảng điểm'}
-                    </button>
-                  </div>
-
-                  {expandedId === t.id && (
-                    <div className="tour-standings">
-                      {t.standings.length === 0 ? (
-                        <p className="hint-note">
-                          Chưa có trận nào hoàn thành trong khung giờ này.
-                        </p>
+                    <div className="btn-row">
+                      {!t.joined ? (
+                        <button
+                          type="button"
+                          className="glass-cta"
+                          onClick={() => onJoinTournament(t.id)}
+                        >
+                          Ghi danh miễn phí
+                        </button>
                       ) : (
-                        <table className="table">
-                          <thead>
-                            <tr>
-                              <th>#</th>
-                              <th>Kỳ thủ</th>
-                              <th>Điểm</th>
-                              <th>T/H/B</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {t.standings.slice(0, 8).map((s, idx) => (
-                              <tr key={s.playerId}>
-                                <td>{idx + 1}</td>
-                                <td>
-                                  {s.playerName}
-                                  {s.streak >= 2 && (
-                                    <span className="glass-dot-tag compact" style={{ marginLeft: 6 }}>
-                                      <span className="dot" style={{ background: 'var(--amber)' }} />
-                                      Chuỗi {s.streak}
-                                    </span>
-                                  )}
-                                </td>
-                                <td>
-                                  <strong>{s.points}</strong>
-                                </td>
-                                <td>
-                                  {s.wins}/{s.draws}/{s.losses}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                        <button
+                          type="button"
+                          className="glass-cta"
+                          onClick={() => onPlayTournament(t.id)}
+                        >
+                          {waitingForPlayers ? 'Tạo bàn chờ đối thủ' : 'Ghép bàn Swiss ngay'}
+                        </button>
                       )}
+                      {waitingForPlayers && onPracticeTournamentBot && (
+                        <button
+                          type="button"
+                          className="glass-btn"
+                          onClick={() => onPracticeTournamentBot(gm, t.revealMode)}
+                        >
+                          Đấu tập với Bot (Không Elo)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="glass-btn"
+                        onClick={() => setExpandedId(expandedId === t.id ? null : t.id)}
+                      >
+                        {expandedId === t.id ? 'Ẩn bảng điểm' : 'Bảng điểm'}
+                      </button>
                     </div>
-                  )}
-                </article>
-              );
+
+                    {expandedId === t.id && (
+                      <div className="tour-standings">
+                        {t.standings.length === 0 ? (
+                          <p className="hint-note">
+                            Chưa có trận nào hoàn thành trong khung giờ này.
+                          </p>
+                        ) : (
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th>Kỳ thủ</th>
+                                <th>Điểm</th>
+                                <th>T/H/B</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {t.standings.slice(0, 8).map((s, idx) => (
+                                <tr key={s.playerId}>
+                                  <td>{idx + 1}</td>
+                                  <td>
+                                    {s.playerName}
+                                    {s.streak >= 2 && (
+                                      <span
+                                        className="glass-dot-tag compact"
+                                        style={{ marginLeft: 6 }}
+                                      >
+                                        <span className="dot" style={{ background: 'var(--amber)' }} />
+                                        Chuỗi {s.streak}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <strong>{s.points}</strong>
+                                  </td>
+                                  <td>
+                                    {s.wins}/{s.draws}/{s.losses}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
               })}
             </div>
           )}
@@ -309,17 +338,6 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
             </button>
           </div>
 
-          {!hasRealGames && leaderboard.length > 0 && (
-            <div className="glass-bento strip-row">
-              <div className="strip-item">
-                <span className="dot" style={{ background: 'var(--amber)' }} />
-                <span>
-                  {GAME_MODE_LABELS[leaderboardMode]} chưa có trận Ranked chính thức nào được ghi nhận.
-                </span>
-              </div>
-            </div>
-          )}
-
           {top3.length > 0 && (
             <div className="bento-kpis">
               {top3.map((entry, idx) => (
@@ -334,7 +352,10 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                   </div>
                   <strong className="kpi-val">{entry.elo} Elo</strong>
                   <div className="kpi-foot">
-                    <span className="dot" style={{ background: entry.avatarColor || 'var(--primary)' }} />
+                    <span
+                      className="dot"
+                      style={{ background: entry.avatarColor || 'var(--primary)' }}
+                    />
                     <span>
                       {entry.name} · {entry.wins}T/{entry.draws}H/{entry.losses}B
                     </span>
@@ -353,9 +374,13 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                 </button>
               </div>
               {leaderboard.length === 0 ? (
-                <p className="hint-note">
-                  Chưa có dữ liệu bảng xếp hạng (chế độ ngoại tuyến hoặc máy chủ trống).
-                </p>
+                <div className="empty-state">
+                  <p className="hint-note">
+                    {serverStatus === 'offline'
+                      ? 'Chế độ ngoại tuyến — kết nối máy chủ để xem Bảng Xếp Hạng thực tế.'
+                      : `Chưa có kỳ thủ nào hoàn thành ván Ranked ${GAME_MODE_LABELS[leaderboardMode]}. Hãy hoàn thành 3 ván thường để mở khóa và trở thành người đầu tiên lên bảng!`}
+                  </p>
+                </div>
               ) : (
                 <table className="table">
                   <thead>
@@ -401,7 +426,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       className={`filter-pill${matchesScope === 'all' ? ' active' : ''}`}
                       onClick={() => onChangeMatchesScope('all')}
                     >
-                      Tất cả
+                      Cộng đồng
                     </button>
                     <button
                       type="button"
@@ -414,7 +439,11 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                 )}
               </div>
               {recentMatches.length === 0 ? (
-                <p className="hint-note">Chưa có trận đấu online nào được ghi nhận.</p>
+                <p className="hint-note">
+                  {matchesScope === 'mine'
+                    ? 'Bạn chưa có trận đấu online nào được ghi nhận.'
+                    : 'Chưa có trận đấu online công khai nào hoàn thành.'}
+                </p>
               ) : (
                 <div className="room-list">
                   {recentMatches.map((m) => (
@@ -463,9 +492,13 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                 </div>
               )}
 
-              {localMatches.length > 0 && (
-                <div style={{ borderTop: '0.5px solid var(--line)', paddingTop: 12, marginTop: 14 }}>
-                  <h3 style={{ margin: '0 0 8px' }}>Lịch Sử Đấu Bot / Nội Bộ Gần Đây</h3>
+              <div style={{ borderTop: '0.5px solid var(--line)', paddingTop: 12, marginTop: 14 }}>
+                <h3 style={{ margin: '0 0 8px' }}>Lịch Sử Cá Nhân (Bot & 2 Người)</h3>
+                {localMatches.length === 0 ? (
+                  <p className="hint-note">
+                    Chưa có ván Bot hoặc 2 Người nào hoàn thành. Ván hoàn thành sẽ tự lưu biên bản để bạn xem lại và phân tích.
+                  </p>
+                ) : (
                   <div className="room-list">
                     {localMatches.map((lm) => {
                       const won = lm.winner === lm.playerSide;
@@ -479,21 +512,36 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                               {formatRelativeTime(lm.playedAt)}
                             </div>
                           </div>
-                          <span className="glass-dot-tag">
-                            <span
-                              className="dot"
-                              style={{
-                                background: draw ? 'var(--muted)' : won ? 'var(--green)' : 'var(--rose)',
-                              }}
-                            />
-                            {draw ? 'Hòa' : won ? 'Thắng' : 'Thua'}
-                          </span>
+                          <div className="btn-row" style={{ gap: 6 }}>
+                            {lm.replay && onOpenLocalReplay && (
+                              <button
+                                type="button"
+                                className="glass-btn slim"
+                                onClick={() => onOpenLocalReplay(lm)}
+                              >
+                                Xem lại
+                              </button>
+                            )}
+                            <span className="glass-dot-tag">
+                              <span
+                                className="dot"
+                                style={{
+                                  background: draw
+                                    ? 'var(--muted)'
+                                    : won
+                                      ? 'var(--green)'
+                                      : 'var(--rose)',
+                                }}
+                              />
+                              {draw ? 'Hòa' : won ? 'Thắng' : 'Thua'}
+                            </span>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </section>
           </div>
         </div>
@@ -506,7 +554,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
               <div className="strip-item">
                 <span className="dot" style={{ background: 'var(--primary)' }} />
                 <span>
-                  Đã giải {solvedPuzzles.length}/{CO_UP_PUZZLES.length} thế cờ chuẩn Cờ Úp (60–160 Xu mỗi thế)
+                  Đã giải {normalizedSolved.length}/{CO_UP_PUZZLES.length} thế cờ chuẩn Cờ Úp (thưởng 40–100 Xu cho lần giải đầu tiên; giải lại để luyện tập)
                 </span>
               </div>
               <div className="btn-row">
@@ -526,7 +574,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
               <div
                 className="puzzle-progress-fill"
                 style={{
-                  width: `${Math.round((solvedPuzzles.length / Math.max(1, CO_UP_PUZZLES.length)) * 100)}%`,
+                  width: `${Math.round((normalizedSolved.length / Math.max(1, CO_UP_PUZZLES.length)) * 100)}%`,
                 }}
               />
             </div>
@@ -587,7 +635,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
           ) : (
             <div className="grid-2">
               {filteredPuzzles.map((puz) => {
-                const done = solvedPuzzles.includes(puz.id);
+                const done = normalizedSolved.includes(puz.id);
                 const movesLabel = puz.solution.length > 1 ? '2 nước' : '1 nước';
                 return (
                   <section key={puz.id} className="glass-bento card-pad">
@@ -596,7 +644,9 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       <span className="glass-dot-tag">
                         <span
                           className="dot"
-                          style={{ background: done ? 'var(--green)' : diffDotColor(puz.difficulty) }}
+                          style={{
+                            background: done ? 'var(--green)' : diffDotColor(puz.difficulty),
+                          }}
                         />
                         {done ? 'Đã giải' : puz.difficulty}
                       </span>
@@ -605,7 +655,11 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       <span className="glass-dot-tag compact">{puz.category}</span>
                       <span className="glass-dot-tag compact">{movesLabel}</span>
                       <span className="glass-dot-tag compact">
-                        <span className="dot" style={{ background: 'var(--amber)' }} />+{puz.rewardCoins} Xu
+                        <span
+                          className="dot"
+                          style={{ background: done ? 'var(--muted)' : 'var(--amber)' }}
+                        />
+                        {done ? 'Đã nhận thưởng (Luyện tập)' : `Lần đầu +${puz.rewardCoins} Xu`}
                       </span>
                     </div>
                     <p className="hint-note" style={{ margin: '10px 0 12px' }}>
@@ -616,7 +670,7 @@ export const TournamentView: React.FC<TournamentViewProps> = ({
                       className={done ? 'glass-btn' : 'glass-cta'}
                       onClick={() => onStartPuzzle(puz)}
                     >
-                      {done ? 'Giải lại' : 'Vào giải thế cờ'}
+                      {done ? 'Luyện tập lại' : 'Vào giải thế cờ'}
                     </button>
                   </section>
                 );

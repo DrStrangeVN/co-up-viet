@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BOT_LEVEL_DESCRIPTIONS,
-  BOT_LEVEL_ELOS,
   BOT_LEVEL_LABELS,
   BOT_LEVEL_ORDER,
+  BOT_LEVEL_SHORT_LABELS,
   CHEST_COST_COINS,
   CO_UP_PUZZLES,
   DAILY_QUEST_TEMPLATES,
@@ -12,13 +12,16 @@ import {
   DEFAULT_OWNED,
   GAME_MODE_LABELS,
   MATCHMAKE_BOT_SUGGEST_MS,
+  MATCH_REWARD_COINS,
   NORMAL_GAMES_FOR_RANKED,
   NO_CAP_LIMIT,
   PUZZLE_DIFFICULTIES,
   TIME_CONTROLS,
+  WEEKLY_GOAL_TEMPLATES,
   allLegalMoves,
   applyMove,
   buildPublicReplaySnapshots,
+  calculatePuzzleReward,
   createInitialGameState,
   evaluatePublicAdvantage,
   exportMatchJson,
@@ -27,20 +30,26 @@ import {
   inCheck,
   isRankedUnlocked,
   legalMovesForPiece,
+  normalizeSolvedPuzzles,
   previewMoveOutcomeWarning,
   rollMysteryChestReward,
   sideName,
   toJieqiFen,
   type BotLevel,
   type ChestReward,
+  type CloudBackupPayload,
   type CosmeticSlot,
   type GameAnalysisReport,
   type GameMode,
   type GameState,
   type LeaderboardEntry,
+  type MatchReplayPayload,
   type MoveCandidate,
+  type PersonalMatchRecord,
   type PlayerProfile,
+  type PlayerRetentionStats,
   type PuzzleDef,
+  type PuzzleHintTier,
   type RevealMode,
   type RoomSnapshotPayload,
   type SanitizedGameState,
@@ -52,6 +61,7 @@ import {
 } from '@co-up/game-core';
 import { AnalysisModal } from './components/AnalysisModal.js';
 import { Board } from './components/Board.js';
+import { FlipGuideModal } from './components/FlipGuideModal.js';
 import {
   BrandLogo,
   IconBoard,
@@ -68,6 +78,7 @@ import {
   IconVolumeOff,
   IconVolumeOn,
 } from './components/Icons.js';
+import { OnboardingModal } from './components/OnboardingModal.js';
 import { ProfileView } from './components/ProfileView.js';
 import { AvatarWithFrame, RankBadge } from './components/RankBadge.js';
 import { RoomInviteButton, RoomInviteCard } from './components/RoomInvite.js';
@@ -102,6 +113,100 @@ const PUZZLE_DONE_KEY = 'coup_puzzles_done_v1';
 const WALLET_KEY = 'coup_wallet_v2';
 const LOCAL_GAME_KEY = 'coup_saved_local_game_v1';
 const LOCAL_MATCHES_KEY = 'coup_local_matches_v1';
+const RETENTION_STATS_KEY = 'coup_retention_stats_v1';
+const ONBOARDING_DONE_KEY = 'coup_onboarding_v1';
+const PUZZLE_HINTS_KEY = 'coup_puzzle_hints_v1';
+
+const DEFAULT_RETENTION_STATS: PlayerRetentionStats = {
+  currentWinStreak: 0,
+  bestWinStreak: 0,
+  botGames: 0,
+  botWins: 0,
+  highestBotBeaten: null,
+};
+
+function loadPuzzleHintUsage(): Record<string, PuzzleHintTier> {
+  try {
+    const raw = localStorage.getItem(PUZZLE_HINTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<string, PuzzleHintTier> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v === 1 || v === 2) out[k] = v;
+      }
+      return out;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadRetentionStats(): PlayerRetentionStats {
+  try {
+    const raw = localStorage.getItem(RETENTION_STATS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PlayerRetentionStats>;
+      return {
+        ...DEFAULT_RETENTION_STATS,
+        currentWinStreak: Math.max(0, Number(parsed.currentWinStreak) || 0),
+        bestWinStreak: Math.max(0, Number(parsed.bestWinStreak) || 0),
+        botGames: Math.max(0, Number(parsed.botGames) || 0),
+        botWins: Math.max(0, Number(parsed.botWins) || 0),
+        highestBotBeaten:
+          parsed.highestBotBeaten && BOT_LEVEL_ORDER.includes(parsed.highestBotBeaten)
+            ? parsed.highestBotBeaten
+            : null,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_RETENTION_STATS;
+}
+
+function buildLocalReplayPayload(
+  matchId: string,
+  initial: GameState,
+  finalState: GameState,
+): MatchReplayPayload {
+  const gameMode: GameMode = finalState.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+  return {
+    version: 1,
+    matchId,
+    gameMode,
+    revealMode: finalState.revealMode,
+    initialTurn: initial.turn,
+    initialPieces: initial.pieces.map((p) => ({
+      id: p.id,
+      side: p.side,
+      row: p.row,
+      col: p.col,
+      posType: p.posType,
+      faceDown: p.faceDown,
+      type: p.faceDown ? null : (p.type ?? p.posType),
+    })),
+    moves: finalState.log.map((m) => ({
+      ply: m.ply,
+      side: m.side,
+      fromR: m.fromR,
+      fromC: m.fromC,
+      toR: m.toR,
+      toC: m.toC,
+      wasDown: m.moverWasFaceDown,
+      revealedType: m.revealedType,
+      capturedId: m.capturedPieceId,
+      capturedWasDown: m.capturedWasFaceDown,
+      capturedType: m.capturedType,
+      notation: m.text,
+    })),
+    finalPieces: finalState.pieces
+      .filter((p) => p.type !== null)
+      .map((p) => ({ id: p.id, type: p.type! })),
+    winner: finalState.winner,
+    winReason: finalState.winReason,
+  };
+}
 
 const AVATAR_COLORS = ['#2f66c2', '#248a5e', '#b36d2b', '#bf4b60', '#5e56b0'];
 const QUICK_CHATS = [
@@ -169,7 +274,11 @@ function computeGlassAlphas(tr: number, dark: boolean) {
 function loadPrefs(): StoredPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (raw) return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<StoredPrefs>) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredPrefs>;
+      const validGameMode: GameMode = parsed.gameMode === 'co_tuong' ? 'co_tuong' : 'co_up';
+      return { ...DEFAULT_PREFS, ...parsed, gameMode: validGameMode };
+    }
   } catch {
     // ignore
   }
@@ -212,6 +321,7 @@ interface SavedLocalSession {
   revealMode: RevealMode;
   humanSide: Side;
   game: GameState;
+  initialGame?: GameState;
 }
 
 function loadSavedLocalGame(): SavedLocalSession | null {
@@ -242,7 +352,7 @@ function loadLocalMatches(): LocalMatchRecord[] {
     const raw = localStorage.getItem(LOCAL_MATCHES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.slice(0, 15) as LocalMatchRecord[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 20) as LocalMatchRecord[];
     }
   } catch {
     // ignore
@@ -254,6 +364,9 @@ function defaultWallet(playerId: string): WalletState {
   return {
     playerId,
     accountName: null,
+    recoveryEmail: null,
+    hasRecoveryCode: false,
+    cloudBackupAt: null,
     proPlan: 'none',
     adFree: false,
     coins: 500,
@@ -264,6 +377,8 @@ function defaultWallet(playerId: string): WalletState {
     owned: [...DEFAULT_OWNED],
     equipped: { ...DEFAULT_EQUIPPED },
     quests: DAILY_QUEST_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false })),
+    weeklyQuests: WEEKLY_GOAL_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false })),
+    solvedPuzzles: [],
   };
 }
 
@@ -282,8 +397,20 @@ function loadWallet(playerId: string): WalletState {
         owned: Array.from(new Set([...DEFAULT_OWNED, ...(parsed.owned || [])])),
         quests:
           parsed.quests && parsed.quests.length === DAILY_QUEST_TEMPLATES.length
-            ? parsed.quests
+            ? parsed.quests.map((q, idx) => ({ ...DAILY_QUEST_TEMPLATES[idx], ...q, title: DAILY_QUEST_TEMPLATES[idx].title, description: DAILY_QUEST_TEMPLATES[idx].description, rewardCoins: DAILY_QUEST_TEMPLATES[idx].rewardCoins, rewardGems: DAILY_QUEST_TEMPLATES[idx].rewardGems }))
             : defaultWallet(playerId).quests,
+        weeklyQuests:
+          parsed.weeklyQuests && parsed.weeklyQuests.length === WEEKLY_GOAL_TEMPLATES.length
+            ? parsed.weeklyQuests.map((q, idx) => ({
+                ...WEEKLY_GOAL_TEMPLATES[idx],
+                ...q,
+                title: WEEKLY_GOAL_TEMPLATES[idx].title,
+                description: WEEKLY_GOAL_TEMPLATES[idx].description,
+                rewardCoins: WEEKLY_GOAL_TEMPLATES[idx].rewardCoins,
+                rewardGems: WEEKLY_GOAL_TEMPLATES[idx].rewardGems,
+              }))
+            : defaultWallet(playerId).weeklyQuests,
+        solvedPuzzles: normalizeSolvedPuzzles(parsed.solvedPuzzles),
       };
     }
   } catch {
@@ -324,14 +451,29 @@ export const App: React.FC = () => {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('pieces');
 
   // Modals & Setup draft state (protects live game until confirmed)
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    if (inviteCode || savedLocal) return false;
+    try {
+      return localStorage.getItem(ONBOARDING_DONE_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [flipGuideOpen, setFlipGuideOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftMode, setDraftMode] = useState<'bot' | 'hotseat' | 'puzzle'>('bot');
   const [draftGameMode, setDraftGameMode] = useState<GameMode>(initialPrefs.gameMode ?? 'co_up');
   const [draftBotLevel, setDraftBotLevel] = useState<BotLevel>(initialPrefs.botLevel);
   const [draftRevealMode, setDraftRevealMode] = useState<RevealMode>(initialPrefs.revealMode);
   const [draftSide, setDraftSide] = useState<Side>('red');
-  const [confirmNewGameModal, setConfirmNewGameModal] = useState(false);
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    run: () => void;
+  } | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const suspendedLocalRef = useRef<(SavedLocalSession & { undoStack?: GameState[] }) | null>(null);
 
   // Local Game + Snapshots for Replay Scrubber
   const [localGame, setLocalGame] = useState<GameState>(() =>
@@ -343,7 +485,12 @@ export const App: React.FC = () => {
       initialPrefs.gameMode ?? 'co_up',
     ),
   );
+  const localInitialGameRef = useRef<GameState>(savedLocal?.initialGame ?? localGame);
   const [localMatches, setLocalMatches] = useState<LocalMatchRecord[]>(() => loadLocalMatches());
+  const [retentionStats, setRetentionStats] = useState<PlayerRetentionStats>(() =>
+    loadRetentionStats(),
+  );
+  const [recoveryCodeNotice, setRecoveryCodeNotice] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<GameState[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [legalMoves, setLegalMoves] = useState<MoveCandidate[]>([]);
@@ -455,11 +602,15 @@ export const App: React.FC = () => {
   }>({ open: false, loading: false, report: null });
   const [activePuzzle, setActivePuzzle] = useState<PuzzleDef>(CO_UP_PUZZLES[0]);
   const [puzzleStep, setPuzzleStep] = useState(0);
+  const [puzzleHintTier, setPuzzleHintTier] = useState<PuzzleHintTier>(0);
+  const [puzzleHintUsage, setPuzzleHintUsage] = useState<Record<string, PuzzleHintTier>>(() =>
+    loadPuzzleHintUsage(),
+  );
   const [puzzleSolvedThisRun, setPuzzleSolvedThisRun] = useState(false);
   const [solvedPuzzles, setSolvedPuzzles] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(PUZZLE_DONE_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      return raw ? normalizeSolvedPuzzles(JSON.parse(raw) as string[]) : [];
     } catch {
       return [];
     }
@@ -538,7 +689,136 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Health + Profile + Wallet + Tournament sync
+  const saveSolvedPuzzlesLocal = useCallback((nextRaw: readonly string[]) => {
+    const normalized = normalizeSolvedPuzzles(nextRaw);
+    setSolvedPuzzles(normalized);
+    try {
+      localStorage.setItem(PUZZLE_DONE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore
+    }
+    return normalized;
+  }, []);
+
+  const saveRetentionStatsLocal = useCallback((next: PlayerRetentionStats) => {
+    setRetentionStats(next);
+    try {
+      localStorage.setItem(RETENTION_STATS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const saveLocalMatchesLocal = useCallback((next: PersonalMatchRecord[]) => {
+    const trimmed = next.slice(0, 20);
+    setLocalMatches(trimmed);
+    try {
+      localStorage.setItem(LOCAL_MATCHES_KEY, JSON.stringify(trimmed));
+    } catch {
+      // ignore
+    }
+    return trimmed;
+  }, []);
+
+  const savePuzzleHintUsageLocal = useCallback((next: Record<string, PuzzleHintTier>) => {
+    setPuzzleHintUsage(next);
+    try {
+      localStorage.setItem(PUZZLE_HINTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const applyCloudBackupSnapshot = useCallback(
+    (
+      backup: CloudBackupPayload | null | undefined,
+      walletSolved?: readonly string[],
+      mode: 'merge' | 'replace' = 'merge',
+    ) => {
+      const incomingSolved = normalizeSolvedPuzzles([
+        ...(walletSolved ?? []),
+        ...(Array.isArray(backup?.solvedPuzzles) ? backup.solvedPuzzles : []),
+      ]);
+      if (mode === 'replace') {
+        saveSolvedPuzzlesLocal(incomingSolved);
+        saveRetentionStatsLocal(
+          backup?.stats
+            ? {
+                ...DEFAULT_RETENTION_STATS,
+                currentWinStreak: Math.max(0, Number(backup.stats.currentWinStreak) || 0),
+                bestWinStreak: Math.max(0, Number(backup.stats.bestWinStreak) || 0),
+                botGames: Math.max(0, Number(backup.stats.botGames) || 0),
+                botWins: Math.max(0, Number(backup.stats.botWins) || 0),
+                highestBotBeaten:
+                  backup.stats.highestBotBeaten &&
+                  BOT_LEVEL_ORDER.includes(backup.stats.highestBotBeaten)
+                    ? backup.stats.highestBotBeaten
+                    : null,
+              }
+            : DEFAULT_RETENTION_STATS,
+        );
+        saveLocalMatchesLocal(
+          Array.isArray(backup?.localMatches) ? backup.localMatches.slice(0, 20) : [],
+        );
+        return;
+      }
+
+      if (incomingSolved.length > 0) {
+        setSolvedPuzzles((prev) => {
+          const merged = normalizeSolvedPuzzles([...prev, ...incomingSolved]);
+          try {
+            localStorage.setItem(PUZZLE_DONE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+      if (!backup) return;
+      if (backup.stats) {
+        setRetentionStats((prev) => {
+          const rankBot = (lvl: BotLevel | null | undefined) =>
+            lvl ? BOT_LEVEL_ORDER.indexOf(lvl) : -1;
+          const highestBotBeaten =
+            rankBot(backup.stats.highestBotBeaten) >= rankBot(prev.highestBotBeaten)
+              ? (backup.stats.highestBotBeaten ?? prev.highestBotBeaten ?? null)
+              : prev.highestBotBeaten;
+          const merged: PlayerRetentionStats = {
+            currentWinStreak: Math.max(prev.currentWinStreak, backup.stats.currentWinStreak || 0),
+            bestWinStreak: Math.max(prev.bestWinStreak, backup.stats.bestWinStreak || 0),
+            botGames: Math.max(prev.botGames, backup.stats.botGames || 0),
+            botWins: Math.max(prev.botWins, backup.stats.botWins || 0),
+            highestBotBeaten,
+          };
+          try {
+            localStorage.setItem(RETENTION_STATS_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+      if (Array.isArray(backup.localMatches) && backup.localMatches.length > 0) {
+        setLocalMatches((prev) => {
+          const map = new Map<string, PersonalMatchRecord>();
+          for (const item of prev) map.set(item.id, item);
+          for (const item of backup.localMatches) map.set(item.id, item);
+          const merged = Array.from(map.values())
+            .sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
+            .slice(0, 20);
+          try {
+            localStorage.setItem(LOCAL_MATCHES_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+    },
+    [saveSolvedPuzzlesLocal, saveRetentionStatsLocal, saveLocalMatchesLocal],
+  );
+
+  // Health + Profile + Wallet + Tournament + Cloud Backup sync
   const syncWithBackend = useCallback(
     async (baseUrl: string, prof: PlayerProfile) => {
       const t0 = performance.now();
@@ -571,6 +851,18 @@ export const App: React.FC = () => {
         localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
         saveWalletLocal(walRes.wallet);
         setTournaments(tourRes.tournaments);
+        if (walRes.wallet.solvedPuzzles && walRes.wallet.solvedPuzzles.length > 0) {
+          applyCloudBackupSnapshot(null, walRes.wallet.solvedPuzzles);
+        }
+        if (walRes.wallet.accountName) {
+          void apiClient
+            .getCloudBackup(baseUrl, prof.id)
+            .then((cb) => {
+              if (!isCurrent()) return;
+              applyCloudBackupSnapshot(cb.cloudBackup, cb.solvedPuzzles);
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         if (!isCurrent()) return;
         setServerStatus('offline');
@@ -578,7 +870,7 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [saveWalletLocal],
+    [saveWalletLocal, applyCloudBackupSnapshot],
   );
 
   useEffect(() => {
@@ -652,7 +944,7 @@ export const App: React.FC = () => {
     if (navTab === 'compete') void refreshCompeteData();
   }, [navTab, leaderboardMode, refreshCompeteData]);
 
-  // Persist unfinished local Bot/Hotseat game across reload
+  // Persist unfinished local Bot/Hotseat game across reload (preserve suspended game during puzzles!)
   useEffect(() => {
     try {
       if ((playMode === 'bot' || playMode === 'hotseat') && !localGame.over && localGame.log.length > 0) {
@@ -663,9 +955,10 @@ export const App: React.FC = () => {
           revealMode,
           humanSide,
           game: localGame,
+          initialGame: localInitialGameRef.current,
         };
         localStorage.setItem(LOCAL_GAME_KEY, JSON.stringify(snapshot));
-      } else {
+      } else if (playMode !== 'puzzle' && playMode !== 'online' && !suspendedLocalRef.current) {
         localStorage.removeItem(LOCAL_GAME_KEY);
       }
     } catch {
@@ -677,14 +970,22 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (confirmNewGameModal) setConfirmNewGameModal(false);
-      else if (setupOpen) setSetupOpen(false);
+      if (pendingOverwrite) setPendingOverwrite(null);
+      else if (flipGuideOpen) setFlipGuideOpen(false);
+      else if (onboardingOpen) {
+        setOnboardingOpen(false);
+        try {
+          localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+        } catch {
+          // ignore
+        }
+      } else if (setupOpen) setSetupOpen(false);
       else if (mobileSheetOpen) setMobileSheetOpen(false);
       else if (glassPopoverOpen) setGlassPopoverOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmNewGameModal, setupOpen, mobileSheetOpen, glassPopoverOpen]);
+  }, [pendingOverwrite, flipGuideOpen, onboardingOpen, setupOpen, mobileSheetOpen, glassPopoverOpen]);
 
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'playing' || onlineRoom.game.over) return;
@@ -789,15 +1090,87 @@ export const App: React.FC = () => {
     return evaluatePublicAdvantage(displayedGame);
   }, [showEvalBar, playMode, displayedGame]);
 
+  const handleOpenLocalReplay = useCallback(
+    (record: PersonalMatchRecord) => {
+      if (!record.replay) {
+        showToast('Ván đấu này chưa có biên bản chi tiết để xem lại.');
+        return;
+      }
+      const snapshots = buildPublicReplaySnapshots(record.replay);
+      setLoadedReplay({
+        matchId: record.id,
+        roomCode: record.gameMode === 'co_tuong' ? 'Cờ Tướng' : 'Cờ Úp',
+        redName: record.playerSide === 'red' ? profile.name : record.opponentLabel,
+        blackName: record.playerSide === 'black' ? profile.name : record.opponentLabel,
+        gameMode: record.gameMode,
+        snapshots,
+      });
+      setViewPly(snapshots.length - 1);
+      setSelectedId(null);
+      setLegalMoves([]);
+      setHintMove(null);
+      setHintMessage(null);
+      setAnalysisState({ open: false, loading: false, report: null });
+      setNavTab('play');
+    },
+    [profile.name, showToast],
+  );
+
+  const pushCloudBackup = useCallback(
+    async (overrides?: {
+      solvedPuzzles?: string[];
+      stats?: PlayerRetentionStats;
+      localMatches?: PersonalMatchRecord[];
+    }) => {
+      if (serverStatus !== 'online') return null;
+      const payload: CloudBackupPayload = {
+        version: 1,
+        updatedAt: Date.now(),
+        solvedPuzzles: normalizeSolvedPuzzles(overrides?.solvedPuzzles ?? solvedPuzzles),
+        stats: overrides?.stats ?? retentionStats,
+        localMatches: (overrides?.localMatches ?? localMatches).slice(0, 20),
+      };
+      try {
+        const res = await apiClient.saveCloudBackup(serverUrl, profile.id, payload);
+        saveWalletLocal(res.wallet);
+        applyCloudBackupSnapshot(res.cloudBackup, res.wallet.solvedPuzzles);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [
+      serverStatus,
+      serverUrl,
+      profile.id,
+      solvedPuzzles,
+      retentionStats,
+      localMatches,
+      saveWalletLocal,
+      applyCloudBackupSnapshot,
+    ],
+  );
+
   const grantGameReward = useCallback(
-    async (outcome: 'win' | 'draw' | 'loss' | 'puzzle', flips: number, key: string) => {
-      if (rewardedGameKeysRef.current.has(key)) return;
-      rewardedGameKeysRef.current.add(key);
+    async (
+      outcome: 'win' | 'draw' | 'loss' | 'puzzle',
+      flips: number,
+      key: string,
+      opts?: { puzzleId?: string; hintLevel?: PuzzleHintTier; isBot?: boolean },
+    ): Promise<{ coinsAdded: number; gemsAdded: number; alreadySolved?: boolean; note?: string }> => {
+      const scopedKey = `${profile.id}:${key}`;
+      if (rewardedGameKeysRef.current.has(scopedKey)) {
+        return { coinsAdded: 0, gemsAdded: 0, alreadySolved: outcome === 'puzzle' };
+      }
+      rewardedGameKeysRef.current.add(scopedKey);
 
       if (serverStatus === 'online') {
         try {
-          const res = await apiClient.rewardGame(serverUrl, profile.id, outcome, flips);
+          const res = await apiClient.rewardGame(serverUrl, profile.id, outcome, flips, opts);
           saveWalletLocal(res.wallet);
+          if (res.wallet.solvedPuzzles) {
+            saveSolvedPuzzlesLocal(res.wallet.solvedPuzzles);
+          }
           if (outcome !== 'puzzle') {
             const profRes = await apiClient.recordNormalGame(serverUrl, {
               playerId: profile.id,
@@ -807,36 +1180,140 @@ export const App: React.FC = () => {
             setProfile(profRes.profile);
             localStorage.setItem(PROFILE_KEY, JSON.stringify(profRes.profile));
           }
-          return;
-        } catch {
-          // fallback local
+          return {
+            coinsAdded: res.coinsAdded ?? 0,
+            gemsAdded: res.gemsAdded ?? 0,
+            alreadySolved: res.alreadySolved,
+            note: res.note,
+          };
+        } catch (err) {
+          if (err instanceof ApiError) {
+            rewardedGameKeysRef.current.delete(scopedKey);
+            showToast(err.message);
+            return { coinsAdded: 0, gemsAdded: 0, note: err.message };
+          }
+          // network unreachable -> fall back to local calculation using identical math
         }
       }
 
-      const deltaCoins =
-        outcome === 'win' ? 60 : outcome === 'puzzle' ? 80 : outcome === 'draw' ? 35 : 20;
+      if (outcome === 'puzzle') {
+        const puz = opts?.puzzleId
+          ? CO_UP_PUZZLES.find((item) => item.id === opts.puzzleId)
+          : undefined;
+        if (!puz) return { coinsAdded: 0, gemsAdded: 0 };
+        const already =
+          solvedPuzzles.includes(puz.id) || (wallet.solvedPuzzles ?? []).includes(puz.id);
+        if (already) {
+          return {
+            coinsAdded: 0,
+            gemsAdded: 0,
+            alreadySolved: true,
+            note: 'Thế cờ này đã giải trước đó — ghi nhận luyện tập (+0 Xu, không tính nhiệm vụ).',
+          };
+        }
+        const coinsAdded = calculatePuzzleReward(puz.rewardCoins, opts?.hintLevel ?? 0);
+        const nextSolved = normalizeSolvedPuzzles([...solvedPuzzles, puz.id]);
+        saveSolvedPuzzlesLocal(nextSolved);
+        const next: WalletState = {
+          ...wallet,
+          coins: wallet.coins + coinsAdded,
+          solvedPuzzles: nextSolved,
+          quests: wallet.quests.map((q) =>
+            q.id === 'puzzle-1' ? { ...q, progress: Math.min(q.target, q.progress + 1) } : q,
+          ),
+          weeklyQuests: (wallet.weeklyQuests ?? WEEKLY_GOAL_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false }))).map((q) =>
+            q.id === 'weekly-puzzle-3'
+              ? { ...q, progress: Math.min(q.target, q.progress + 1) }
+              : q,
+          ),
+        };
+        saveWalletLocal(next);
+        return { coinsAdded, gemsAdded: 0, alreadySolved: false };
+      }
+
+      const coinsAdded = MATCH_REWARD_COINS[outcome];
       const next: WalletState = {
         ...wallet,
-        coins: wallet.coins + deltaCoins,
+        coins: wallet.coins + coinsAdded,
         quests: wallet.quests.map((q) => {
-          if (q.id === 'play-1' && outcome !== 'puzzle') {
-            return { ...q, progress: Math.min(q.target, q.progress + 1) };
-          }
+          if (q.id === 'play-1') return { ...q, progress: Math.min(q.target, q.progress + 1) };
           if (q.id === 'win-1' && outcome === 'win') {
             return { ...q, progress: Math.min(q.target, q.progress + 1) };
           }
           if (q.id === 'flip-10' && flips > 0) {
             return { ...q, progress: Math.min(q.target, q.progress + flips) };
           }
-          if (q.id === 'puzzle-1' && outcome === 'puzzle') {
+          return q;
+        }),
+        weeklyQuests: (wallet.weeklyQuests ?? WEEKLY_GOAL_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false }))).map((q) => {
+          if (q.id === 'weekly-bot-win-2' && opts?.isBot && outcome === 'win') {
             return { ...q, progress: Math.min(q.target, q.progress + 1) };
           }
           return q;
         }),
       };
       saveWalletLocal(next);
+      return { coinsAdded, gemsAdded: 0 };
     },
-    [serverStatus, serverUrl, profile.id, profile.name, profile.avatarColor, wallet, saveWalletLocal],
+    [
+      serverStatus,
+      serverUrl,
+      profile.id,
+      profile.name,
+      profile.avatarColor,
+      wallet,
+      solvedPuzzles,
+      saveWalletLocal,
+      saveSolvedPuzzlesLocal,
+      showToast,
+    ],
+  );
+
+  const hasUnfinishedLocalGame =
+    (playMode === 'bot' || playMode === 'hotseat') && !localGame.over && localGame.log.length > 0;
+
+  const guardActiveLocalGame = useCallback(
+    (opts: {
+      title: string;
+      body: string;
+      confirmLabel: string;
+      suspendCurrent?: boolean;
+      run: () => void;
+    }) => {
+      if (!hasUnfinishedLocalGame) {
+        opts.run();
+        return;
+      }
+      const snapshot: SavedLocalSession = {
+        playMode: playMode === 'hotseat' ? 'hotseat' : 'bot',
+        gameMode,
+        botLevel,
+        revealMode,
+        humanSide,
+        game: localGame,
+        initialGame: localInitialGameRef.current,
+      };
+      const undoCopy = [...undoStack];
+      setPendingOverwrite({
+        title: opts.title,
+        body: opts.body,
+        confirmLabel: opts.confirmLabel,
+        run: () => {
+          if (opts.suspendCurrent) {
+            suspendedLocalRef.current = { ...snapshot, undoStack: undoCopy };
+            try {
+              localStorage.setItem(LOCAL_GAME_KEY, JSON.stringify(snapshot));
+            } catch {
+              // ignore
+            }
+          } else {
+            suspendedLocalRef.current = null;
+          }
+          opts.run();
+        },
+      });
+    },
+    [hasUnfinishedLocalGame, playMode, gameMode, botLevel, revealMode, humanSide, localGame, undoStack],
   );
 
   const startNewLocalGame = useCallback(
@@ -847,13 +1324,16 @@ export const App: React.FC = () => {
       nextBotLevel: BotLevel = botLevel,
       nextGameMode: GameMode = gameMode,
     ) => {
+      suspendedLocalRef.current = null;
       const normalizedReveal: RevealMode = nextGameMode === 'co_tuong' ? 'flip' : nextReveal;
+      const freshGame = createInitialGameState(normalizedReveal, undefined, 'red', nextGameMode);
+      localInitialGameRef.current = freshGame;
       setPlayMode(nextMode);
       setGameMode(nextGameMode);
       setBotLevel(nextBotLevel);
       setRevealMode(normalizedReveal);
       setHumanSide(nextSide);
-      setLocalGame(createInitialGameState(normalizedReveal, undefined, 'red', nextGameMode));
+      setLocalGame(freshGame);
       setUndoStack([]);
       setSelectedId(null);
       setLegalMoves([]);
@@ -866,6 +1346,7 @@ export const App: React.FC = () => {
       setBotThinking(false);
       setPuzzleBanner(null);
       setPuzzleStep(0);
+      setPuzzleHintTier(0);
       setPuzzleSolvedThisRun(false);
       setFlipped(nextMode === 'bot' && nextSide === 'black');
       try {
@@ -878,7 +1359,7 @@ export const App: React.FC = () => {
     [playMode, revealMode, humanSide, botLevel, gameMode],
   );
 
-  const startPuzzle = useCallback((puz: PuzzleDef) => {
+  const startPuzzleDirect = useCallback((puz: PuzzleDef) => {
     setActivePuzzle(puz);
     setPlayMode('puzzle');
     setNavTab('play');
@@ -890,15 +1371,72 @@ export const App: React.FC = () => {
     setHintMessage(null);
     setPendingDrawMove(null);
     setViewPly(null);
+    setLoadedReplay(null);
     setBotThinking(false);
     setPuzzleStep(0);
+    const alreadyDone =
+      solvedPuzzles.includes(puz.id) || (wallet.solvedPuzzles ?? []).includes(puz.id);
+    const rememberedHintTier: PuzzleHintTier = alreadyDone ? 0 : (puzzleHintUsage[puz.id] ?? 0);
+    setPuzzleHintTier(rememberedHintTier);
     setPuzzleSolvedThisRun(false);
+    const effectiveCoins = calculatePuzzleReward(puz.rewardCoins, rememberedHintTier);
+    const rewardCopy = alreadyDone
+      ? 'Luyện tập +0 Xu'
+      : rememberedHintTier > 0
+        ? `Thưởng còn +${effectiveCoins} Xu (đã dùng gợi ý tầng ${rememberedHintTier})`
+        : `Thưởng lần đầu +${puz.rewardCoins} Xu`;
     setPuzzleBanner(
-      `${puz.difficulty} · ${puz.category} (${puz.solution.length > 1 ? '2 nước' : '1 nước'}): ${puz.description}`,
+      `${puz.difficulty} · ${puz.category} (${puz.solution.length > 1 ? '2 nước' : '1 nước'} · ${rewardCopy}): ${puz.description}`,
     );
     setFlipped(puz.turn === 'black');
     sfx.start();
-  }, []);
+  }, [solvedPuzzles, wallet.solvedPuzzles, puzzleHintUsage]);
+
+  const requestStartPuzzle = useCallback(
+    (puz: PuzzleDef) => {
+      guardActiveLocalGame({
+        title: 'Chuyển sang giải Cờ Thế?',
+        body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang đi ${localGame.log.length} nước chưa kết thúc. Ván đấu sẽ được tạm lưu để bạn quay lại tiếp tục sau khi thoát Cờ Thế.`,
+        confirmLabel: 'Tạm lưu ván & Vào Cờ Thế',
+        suspendCurrent: true,
+        run: () => startPuzzleDirect(puz),
+      });
+    },
+    [guardActiveLocalGame, gameMode, localGame.log.length, startPuzzleDirect],
+  );
+
+  const exitPuzzleToBoard = useCallback(() => {
+    const saved = suspendedLocalRef.current ?? loadSavedLocalGame();
+    if (saved) {
+      const savedUndo = suspendedLocalRef.current?.undoStack ?? [];
+      suspendedLocalRef.current = null;
+      localInitialGameRef.current = saved.initialGame ?? savedUndo[0] ?? saved.game;
+      setPlayMode(saved.playMode);
+      setGameMode(saved.gameMode);
+      setBotLevel(saved.botLevel);
+      setRevealMode(saved.revealMode);
+      setHumanSide(saved.humanSide);
+      setLocalGame(saved.game);
+      setUndoStack(savedUndo);
+      setSelectedId(null);
+      setLegalMoves([]);
+      setHintMove(null);
+      setHintMessage(null);
+      setPendingDrawMove(null);
+      setViewPly(null);
+      setBotThinking(false);
+      setPuzzleBanner(null);
+      setPuzzleStep(0);
+      setPuzzleHintTier(0);
+      setPuzzleSolvedThisRun(false);
+      setFlipped(saved.playMode === 'bot' && saved.humanSide === 'black');
+      setNavTab('play');
+      showToast(`Đã quay lại ván ${GAME_MODE_LABELS[saved.gameMode]} đang chơi dở (${saved.game.log.length} nước).`);
+      return;
+    }
+    setNavTab('play');
+    startNewLocalGame('bot');
+  }, [showToast, startNewLocalGame]);
 
   const handleNextPuzzle = useCallback(() => {
     const curIdx = CO_UP_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
@@ -908,8 +1446,8 @@ export const App: React.FC = () => {
         : CO_UP_PUZZLES;
     const nextUnsolved = ordered.find((p) => !solvedPuzzles.includes(p.id) && p.id !== activePuzzle.id);
     const fallbackNext = ordered[0] ?? CO_UP_PUZZLES[0];
-    startPuzzle(nextUnsolved ?? fallbackNext);
-  }, [activePuzzle.id, solvedPuzzles, startPuzzle]);
+    startPuzzleDirect(nextUnsolved ?? fallbackNext);
+  }, [activePuzzle.id, solvedPuzzles, startPuzzleDirect]);
 
   useEffect(() => {
     window.__coUpCommand = (cmd: string) => {
@@ -942,12 +1480,20 @@ export const App: React.FC = () => {
       }
     };
     window.__coUpBack = () => {
-      if (setupOpen) {
-        setSetupOpen(false);
+      if (pendingOverwrite) {
+        setPendingOverwrite(null);
         return true;
       }
-      if (confirmNewGameModal) {
-        setConfirmNewGameModal(false);
+      if (flipGuideOpen) {
+        setFlipGuideOpen(false);
+        return true;
+      }
+      if (onboardingOpen) {
+        setOnboardingOpen(false);
+        return true;
+      }
+      if (setupOpen) {
+        setSetupOpen(false);
         return true;
       }
       if (mobileSheetOpen) {
@@ -960,7 +1506,21 @@ export const App: React.FC = () => {
       }
       return false;
     };
-  }, [setupOpen, confirmNewGameModal, mobileSheetOpen, navTab, playMode, undoStack, botThinking, startNewLocalGame]);
+  }, [
+    pendingOverwrite,
+    flipGuideOpen,
+    onboardingOpen,
+    setupOpen,
+    mobileSheetOpen,
+    navTab,
+    playMode,
+    undoStack,
+    botThinking,
+    startNewLocalGame,
+    activePuzzle.category,
+    activePuzzle.description,
+    activePuzzle.difficulty,
+  ]);
 
   // WebSocket connect with strict server-side room check first
   const connectToRoom = useCallback(
@@ -1050,6 +1610,23 @@ export const App: React.FC = () => {
                   else if (msg.payload.game.winner === msg.payload.yourSeat) sfx.win();
                   else sfx.loss();
                   triggerHaptic('success');
+                  if (msg.payload.yourSeat === 'red' || msg.payload.yourSeat === 'black') {
+                    const wonOnline = msg.payload.game.winner === msg.payload.yourSeat;
+                    setRetentionStats((prev) => {
+                      const nextStreak = wonOnline ? prev.currentWinStreak + 1 : 0;
+                      const nextStats: PlayerRetentionStats = {
+                        ...prev,
+                        currentWinStreak: nextStreak,
+                        bestWinStreak: Math.max(prev.bestWinStreak, nextStreak),
+                      };
+                      try {
+                        localStorage.setItem(RETENTION_STATS_KEY, JSON.stringify(nextStats));
+                      } catch {
+                        // ignore
+                      }
+                      return nextStats;
+                    });
+                  }
                   void syncWithBackend(serverUrl, profile).catch(() => {});
                 } else if (lastRec?.isCheck) {
                   sfx.check();
@@ -1126,12 +1703,12 @@ export const App: React.FC = () => {
         if (roomWsRef.current !== leavingSocket) return;
         disconnectRoom();
         void syncWithBackend(serverUrl, profile).catch(() => {});
-        startNewLocalGame('bot');
+        exitPuzzleToBoard();
       }, 180);
       return;
     }
     disconnectRoom();
-    startNewLocalGame('bot');
+    exitPuzzleToBoard();
   };
 
   // Move Execution + Puzzle Adjudication Fixes
@@ -1179,30 +1756,58 @@ export const App: React.FC = () => {
                 : 'loss'
               : 'win';
         if (playMode !== 'puzzle') {
-          void grantGameReward(
-            outcome,
-            flips,
-            `local-${res.state.log.length}-${res.state.winReason}`,
-          );
+          const matchId = `lm-${Date.now().toString(36)}`;
+          const initialSnap = localInitialGameRef.current ?? undoStack[0] ?? localGame;
+          const replayPayload = buildLocalReplayPayload(matchId, initialSnap, res.state);
           const rec: LocalMatchRecord = {
-            id: `lm-${Date.now().toString(36)}`,
+            id: matchId,
             gameMode: res.state.gameMode ?? gameMode,
             opponentLabel:
-              playMode === 'bot' ? `AI ${BOT_LEVEL_LABELS[botLevel]}` : '2 Người tại chỗ',
+              playMode === 'bot' ? BOT_LEVEL_LABELS[botLevel] : '2 Người tại chỗ',
+            botLevel: playMode === 'bot' ? botLevel : null,
             playerSide: playMode === 'bot' ? humanSide : 'red',
             winner: res.state.winner,
             reason: res.state.winReason || 'Kết thúc ván',
             movesCount: res.state.log.length,
             playedAt: Date.now(),
+            replay: replayPayload,
           };
-          setLocalMatches((prev) => {
-            const next = [rec, ...prev].slice(0, 15);
-            try {
-              localStorage.setItem(LOCAL_MATCHES_KEY, JSON.stringify(next));
-            } catch {
-              // ignore
+          const nextMatches = saveLocalMatchesLocal([rec, ...localMatches]);
+
+          const nextStreak = outcome === 'win' ? retentionStats.currentWinStreak + 1 : 0;
+          const nextBest = Math.max(retentionStats.bestWinStreak, nextStreak);
+          const rankBot = (lvl: BotLevel | null) => (lvl ? BOT_LEVEL_ORDER.indexOf(lvl) : -1);
+          const nextHighestBot =
+            playMode === 'bot' &&
+            outcome === 'win' &&
+            rankBot(botLevel) > rankBot(retentionStats.highestBotBeaten)
+              ? botLevel
+              : retentionStats.highestBotBeaten;
+          const nextStats: PlayerRetentionStats = {
+            currentWinStreak: nextStreak,
+            bestWinStreak: nextBest,
+            botGames: retentionStats.botGames + (playMode === 'bot' ? 1 : 0),
+            botWins: retentionStats.botWins + (playMode === 'bot' && outcome === 'win' ? 1 : 0),
+            highestBotBeaten: nextHighestBot,
+          };
+          saveRetentionStatsLocal(nextStats);
+
+          void grantGameReward(
+            outcome,
+            flips,
+            `local-${matchId}`,
+            { isBot: playMode === 'bot' },
+          ).then((rewardRes) => {
+            if (rewardRes.coinsAdded > 0) {
+              showToast(
+                outcome === 'win' && nextStreak >= 2
+                  ? `Thắng trận! +${rewardRes.coinsAdded} Xu · Chuỗi ${nextStreak} thắng liên tiếp!`
+                  : `Hoàn thành ván đấu · +${rewardRes.coinsAdded} Xu`,
+              );
             }
-            return next;
+            if (wallet.accountName) {
+              void pushCloudBackup({ stats: nextStats, localMatches: nextMatches });
+            }
           });
         }
       } else if (res.record.isCheck) {
@@ -1236,21 +1841,72 @@ export const App: React.FC = () => {
 
           if (solvedNow) {
             setPuzzleSolvedThisRun(true);
-            setPuzzleBanner(
-              isExpected
-                ? `Nước giải tối ưu! Đã phá giải "${activePuzzle.title}" (+${activePuzzle.rewardCoins} Xu). Bấm "Thế tiếp theo" để chơi tiếp.`
-                : `Đã giải thành công "${activePuzzle.title}"! (+${activePuzzle.rewardCoins} Xu · biến thắng hợp lệ, bấm Gợi ý để xem đường tối ưu).`,
-            );
-            if (!solvedPuzzles.includes(activePuzzle.id)) {
-              const next = [...solvedPuzzles, activePuzzle.id];
-              setSolvedPuzzles(next);
-              try {
-                localStorage.setItem(PUZZLE_DONE_KEY, JSON.stringify(next));
-              } catch {
-                // ignore
-              }
+            const alreadySolvedBefore =
+              solvedPuzzles.includes(activePuzzle.id) ||
+              (wallet.solvedPuzzles ?? []).includes(activePuzzle.id);
+
+            if (alreadySolvedBefore) {
+              setPuzzleBanner(
+                `Luyện tập hoàn thành "${activePuzzle.title}"! Thế cờ đã giải trước đó (+0 Xu · không tính lại nhiệm vụ). Bấm "Thế tiếp theo" để tiếp tục.`,
+              );
+            } else {
+              const puzId = activePuzzle.id;
+              const puzTitle = activePuzzle.title;
+              const usedHintTier: PuzzleHintTier = Math.max(
+                puzzleHintTier,
+                puzzleHintUsage[puzId] ?? 0,
+              ) as PuzzleHintTier;
+              const expectedPreview = calculatePuzzleReward(
+                activePuzzle.rewardCoins,
+                usedHintTier,
+              );
+              setPuzzleBanner(
+                `Đang xác nhận thưởng phá giải "${puzTitle}" (+${expectedPreview} Xu)…`,
+              );
+              void grantGameReward('puzzle', 0, `puzzle-first-${puzId}`, {
+                puzzleId: puzId,
+                hintLevel: usedHintTier,
+              }).then((rewardRes) => {
+                if (rewardRes.alreadySolved) {
+                  saveSolvedPuzzlesLocal([...solvedPuzzles, puzId]);
+                  if (puzzleHintUsage[puzId]) {
+                    const nextHints = { ...puzzleHintUsage };
+                    delete nextHints[puzId];
+                    savePuzzleHintUsageLocal(nextHints);
+                  }
+                  setPuzzleBanner(
+                    `Hoàn thành "${puzTitle}"! Thế cờ đã nhận thưởng trước đó (+0 Xu · chế độ luyện tập).`,
+                  );
+                } else if (rewardRes.coinsAdded === 0) {
+                  setPuzzleSolvedThisRun(false);
+                  setPuzzleBanner(
+                    `Đã giải "${puzTitle}" nhưng chưa xác nhận được thưởng (${rewardRes.note || 'kiểm tra trạng thái đăng nhập'}). Bạn có thể thử giải lại sau.`,
+                  );
+                } else {
+                  const nextSolved = saveSolvedPuzzlesLocal([...solvedPuzzles, puzId]);
+                  if (puzzleHintUsage[puzId]) {
+                    const nextHints = { ...puzzleHintUsage };
+                    delete nextHints[puzId];
+                    savePuzzleHintUsageLocal(nextHints);
+                  }
+                  const hintNote =
+                    usedHintTier === 2
+                      ? ' · đã trừ 50% dùng gợi ý nước đi'
+                      : usedHintTier === 1
+                        ? ' · đã trừ 20% dùng gợi ý chiến thuật'
+                        : '';
+                  setPuzzleBanner(
+                    isExpected
+                      ? `Nước giải tối ưu! Đã phá giải "${puzTitle}" (+${rewardRes.coinsAdded} Xu${hintNote}). Bấm "Thế tiếp theo" để chơi tiếp.`
+                      : `Đã giải thành công "${puzTitle}"! (+${rewardRes.coinsAdded} Xu${hintNote} · biến thắng hợp lệ).`,
+                  );
+                  showToast(`Phá giải "${puzTitle}" · +${rewardRes.coinsAdded} Xu`);
+                  if (wallet.accountName) {
+                    void pushCloudBackup({ solvedPuzzles: nextSolved });
+                  }
+                }
+              });
             }
-            void grantGameReward('puzzle', 0, `puzzle-${activePuzzle.id}`);
           } else if (isExpected && !isFinalStep && !res.state.over) {
             setPuzzleStep((s) => s + 1);
             setPuzzleBanner('Nước mở chuẩn xác! Đối phương đang đỡ — chuẩn bị tung đòn kết liễu.');
@@ -1277,12 +1933,24 @@ export const App: React.FC = () => {
       gameMode,
       botLevel,
       localGame,
+      undoStack,
+      localMatches,
+      retentionStats,
+      wallet.accountName,
+      wallet.solvedPuzzles,
       humanSide,
       activePuzzle,
       puzzleStep,
+      puzzleHintTier,
+      puzzleHintUsage,
       solvedPuzzles,
       showToast,
       grantGameReward,
+      saveLocalMatchesLocal,
+      saveRetentionStatsLocal,
+      saveSolvedPuzzlesLocal,
+      savePuzzleHintUsageLocal,
+      pushCloudBackup,
     ],
   );
 
@@ -1482,15 +2150,19 @@ export const App: React.FC = () => {
     if (playMode === 'online') {
       roomWsRef.current?.send(JSON.stringify({ type: 'rematch' }));
     } else if (playMode === 'puzzle') {
-      startPuzzle(activePuzzle);
+      startPuzzleDirect(activePuzzle);
     } else {
       startNewLocalGame(playMode);
     }
-  }, [playMode, activePuzzle, startPuzzle, startNewLocalGame]);
+  }, [playMode, activePuzzle, startPuzzleDirect, startNewLocalGame]);
 
   const handleHint = async () => {
     if (playMode === 'online' || liveGame.over) return;
-    const applyHintVisual = (pick: { fromR: number; fromC: number; toR: number; toC: number }, extraNote?: string) => {
+    const applyHintVisual = (
+      pick: { fromR: number; fromC: number; toR: number; toC: number },
+      extraNote?: string,
+      prefix = 'Gợi ý',
+    ) => {
       setHintMove(pick);
       const piece = liveGame.pieces.find(
         (p) => !p.captured && p.row === pick.fromR && p.col === pick.fromC,
@@ -1503,21 +2175,46 @@ export const App: React.FC = () => {
       const fr = (flipped ? 9 - pick.fromR : pick.fromR) + 1;
       const tc = (flipped ? 8 - pick.toC : pick.toC) + 1;
       const tr = (flipped ? 9 - pick.toR : pick.toR) + 1;
-      const msg = `Gợi ý: cột ${fc}, hàng ${fr} -> cột ${tc}, hàng ${tr}${extraNote ? ` (${extraNote})` : ''}`;
+      const msg = `${prefix}: cột ${fc}, hàng ${fr} -> cột ${tc}, hàng ${tr}${extraNote ? ` — ${extraNote}` : ''}`;
       setHintMessage(msg);
       showToast(msg);
     };
 
     if (playMode === 'puzzle') {
+      const alreadyDone =
+        solvedPuzzles.includes(activePuzzle.id) ||
+        (wallet.solvedPuzzles ?? []).includes(activePuzzle.id);
+      if (puzzleHintTier === 0) {
+        setPuzzleHintTier(1);
+        if (!alreadyDone) {
+          savePuzzleHintUsageLocal({ ...puzzleHintUsage, [activePuzzle.id]: 1 });
+        }
+        const reducedCoins = calculatePuzzleReward(activePuzzle.rewardCoins, 1);
+        const msg = alreadyDone
+          ? `Gợi ý tầng 1 (Chiến thuật): ${activePuzzle.strategicHint} · Bấm "Gợi ý nước đi" để xem tọa độ.`
+          : `Gợi ý tầng 1 (-20% · còn +${reducedCoins} Xu): ${activePuzzle.strategicHint} · Bấm thêm lần nữa để hiện nước đi (-50%).`;
+        setHintMessage(msg);
+        showToast(msg);
+        return;
+      }
+
+      setPuzzleHintTier(2);
+      if (!alreadyDone) {
+        savePuzzleHintUsageLocal({ ...puzzleHintUsage, [activePuzzle.id]: 2 });
+      }
+      const reducedCoins = calculatePuzzleReward(activePuzzle.rewardCoins, 2);
+      const prefix = alreadyDone
+        ? 'Gợi ý nước đi'
+        : `Gợi ý nước đi (-50% · còn +${reducedCoins} Xu)`;
       const hintStep = activePuzzle.solution[puzzleStep] ?? activePuzzle.solution[0];
       if (hintStep && localGame.log.length === puzzleStep) {
-        applyHintVisual(hintStep, activePuzzle.hint);
+        applyHintVisual(hintStep, activePuzzle.hint, prefix);
         return;
       }
       setBotThinking(true);
       const pick = await computeBotMoveAsync(localGame, 'hard');
       setBotThinking(false);
-      if (pick) applyHintVisual(pick, activePuzzle.hint);
+      if (pick) applyHintVisual(pick, activePuzzle.hint, prefix);
       return;
     }
     setBotThinking(true);
@@ -1623,23 +2320,40 @@ export const App: React.FC = () => {
     ],
   );
 
-  const handleCreateRoom = async () => {
-    try {
-      const modeElo = profile.ratings?.[gameMode]?.elo ?? profile.elo;
-      const effectiveReveal: RevealMode = gameMode === 'co_tuong' ? 'flip' : revealMode;
-      const res = await apiClient.createRoom(serverUrl, {
-        hostName: profile.name,
-        hostElo: modeElo,
-        gameMode,
-        matchType: 'casual',
-        timeControl,
-        revealMode: effectiveReveal,
-        isPublic: roomPublic,
+  const requestOnlineEntry = useCallback(
+    (run: () => void) => {
+      guardActiveLocalGame({
+        title: 'Chuyển sang phòng đấu Online?',
+        body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang đi ${localGame.log.length} nước chưa kết thúc. Ván đấu sẽ được tạm lưu để bạn quay lại tiếp tục sau khi rời phòng Online.`,
+        confirmLabel: 'Tạm lưu ván & Vào Online',
+        suspendCurrent: true,
+        run,
       });
-      void connectToRoom(res.code);
-    } catch {
-      showToast('Không tạo được phòng đấu trên Cloudflare.');
-    }
+    },
+    [guardActiveLocalGame, gameMode, localGame.log.length],
+  );
+
+  const handleCreateRoom = async () => {
+    requestOnlineEntry(() => {
+      void (async () => {
+        try {
+          const modeElo = profile.ratings?.[gameMode]?.elo ?? profile.elo;
+          const effectiveReveal: RevealMode = gameMode === 'co_tuong' ? 'flip' : revealMode;
+          const res = await apiClient.createRoom(serverUrl, {
+            hostName: profile.name,
+            hostElo: modeElo,
+            gameMode,
+            matchType: 'casual',
+            timeControl,
+            revealMode: effectiveReveal,
+            isPublic: roomPublic,
+          });
+          void connectToRoom(res.code);
+        } catch {
+          showToast('Không tạo được phòng đấu trên Cloudflare.');
+        }
+      })();
+    });
   };
 
   const handleJoinTournament = async (id: string) => {
@@ -1657,17 +2371,21 @@ export const App: React.FC = () => {
   };
 
   const handlePlayTournament = async (id: string) => {
-    try {
-      const res = await apiClient.playTournament(serverUrl, id, {
-        playerId: profile.id,
-        name: profile.name,
-        elo: profile.elo,
-        avatarColor: profile.avatarColor,
-      });
-      void connectToRoom(res.roomCode);
-    } catch {
-      showToast('Không tìm được trận giải đấu lúc này.');
-    }
+    requestOnlineEntry(() => {
+      void (async () => {
+        try {
+          const res = await apiClient.playTournament(serverUrl, id, {
+            playerId: profile.id,
+            name: profile.name,
+            elo: profile.elo,
+            avatarColor: profile.avatarColor,
+          });
+          void connectToRoom(res.roomCode);
+        } catch {
+          showToast('Không tìm được trận giải đấu lúc này.');
+        }
+      })();
+    });
   };
 
   // Vault & Account handlers
@@ -1681,8 +2399,12 @@ export const App: React.FC = () => {
         triggerHaptic('success');
         showToast(`Điểm danh +${res.coinsAdded} Xu, +${res.gemsAdded} Ngọc`);
         return;
-      } catch {
-        // fallback below
+      } catch (err) {
+        if (err instanceof ApiError) {
+          showToast(err.message);
+          return;
+        }
+        // network unreachable -> offline fallback below
       }
     }
     const dayIndex = wallet.checkinStreak % 7;
@@ -1702,18 +2424,24 @@ export const App: React.FC = () => {
   };
 
   const handleClaimQuest = async (questId: string) => {
+    const target = wallet.quests.find((q) => q.id === questId);
     if (serverStatus === 'online') {
       try {
         const res = await apiClient.claimQuest(serverUrl, profile.id, questId);
         saveWalletLocal(res.wallet);
         sfx.flip();
-        showToast('Đã nhận thưởng nhiệm vụ.');
+        const cAdd = res.coinsAdded ?? target?.rewardCoins ?? 0;
+        const gAdd = res.gemsAdded ?? target?.rewardGems ?? 0;
+        showToast(`Nhận thưởng nhiệm vụ: +${cAdd} Xu, +${gAdd} Ngọc`);
         return;
-      } catch {
-        // fallback
+      } catch (err) {
+        if (err instanceof ApiError) {
+          showToast(err.message);
+          return;
+        }
+        // network unreachable -> offline fallback below
       }
     }
-    const target = wallet.quests.find((q) => q.id === questId);
     if (!target || target.claimed || target.progress < target.target) return;
     saveWalletLocal({
       ...wallet,
@@ -1722,7 +2450,39 @@ export const App: React.FC = () => {
       quests: wallet.quests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
     });
     sfx.flip();
-    showToast(`+${target.rewardCoins} Xu, +${target.rewardGems} Ngọc`);
+    showToast(`Nhận thưởng nhiệm vụ: +${target.rewardCoins} Xu, +${target.rewardGems} Ngọc`);
+  };
+
+  const handleClaimWeeklyQuest = async (questId: string) => {
+    const currentWeekly =
+      wallet.weeklyQuests && wallet.weeklyQuests.length > 0
+        ? wallet.weeklyQuests
+        : WEEKLY_GOAL_TEMPLATES.map((q) => ({ ...q, progress: 0, claimed: false }));
+    const target = currentWeekly.find((q) => q.id === questId);
+    if (serverStatus === 'online') {
+      try {
+        const res = await apiClient.claimWeeklyQuest(serverUrl, profile.id, questId);
+        saveWalletLocal(res.wallet);
+        sfx.win();
+        showToast(`Hoàn thành mục tiêu tuần: +${res.coinsAdded} Xu, +${res.gemsAdded} Ngọc`);
+        return;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          showToast(err.message);
+          return;
+        }
+        // network unreachable -> offline fallback below
+      }
+    }
+    if (!target || target.claimed || target.progress < target.target) return;
+    saveWalletLocal({
+      ...wallet,
+      coins: wallet.coins + target.rewardCoins,
+      gems: wallet.gems + target.rewardGems,
+      weeklyQuests: currentWeekly.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
+    });
+    sfx.win();
+    showToast(`Hoàn thành mục tiêu tuần: +${target.rewardCoins} Xu, +${target.rewardGems} Ngọc`);
   };
 
   const handleOpenChest = async () => {
@@ -1738,8 +2498,12 @@ export const App: React.FC = () => {
         sfx.win();
         triggerHaptic('success');
         return;
-      } catch {
-        // fallback
+      } catch (err) {
+        if (err instanceof ApiError) {
+          showToast(err.message);
+          return;
+        }
+        // network unreachable -> offline fallback below
       }
     }
     const reward = rollMysteryChestReward(wallet.owned);
@@ -1809,53 +2573,142 @@ export const App: React.FC = () => {
   };
 
   const handleActivatePlan = async (planId: 'pro-monthly' | 'pro-yearly' | 'ad-free') => {
-    if (serverStatus === 'online') {
-      try {
-        const res = await apiClient.activatePlan(serverUrl, profile.id, planId);
-        saveWalletLocal(res.wallet);
-        sfx.win();
-        showToast('Đã kích hoạt quyền lợi thành công!');
-        return;
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Không kích hoạt được gói.');
-        return;
-      }
+    if (!wallet.accountName) {
+      showToast('Cần tạo tài khoản sao lưu đám mây trong mục Hồ sơ trước khi kích hoạt gói.');
+      setNavTab('profile');
+      return;
     }
-    const nextOwned =
-      planId === 'pro-yearly'
-        ? Array.from(new Set([...wallet.owned, 'gold-dragon']))
-        : wallet.owned;
-    saveWalletLocal({
-      ...wallet,
-      proPlan: planId === 'pro-monthly' ? 'monthly' : planId === 'pro-yearly' ? 'yearly' : wallet.proPlan,
-      adFree: true,
-      owned: nextOwned,
-    });
-    sfx.win();
-    showToast('Đã kích hoạt gói (lưu cục bộ khi ngoại tuyến).');
+    if (serverStatus !== 'online') {
+      showToast(`Cần kết nối máy chủ để kích hoạt và đồng bộ gói với tài khoản @${wallet.accountName}.`);
+      return;
+    }
+    try {
+      const res = await apiClient.activatePlan(serverUrl, profile.id, planId);
+      saveWalletLocal(res.wallet);
+      sfx.win();
+      showToast(
+        planId === 'ad-free'
+          ? 'Đã ghi nhận bản xem trước Gỡ Quảng Cáo (0đ — áp dụng khi bật quảng cáo)!'
+          : 'Đã kích hoạt bản xem trước quyền lợi Pro (0đ — chưa thu phí thật)!',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không kích hoạt được gói.');
+    }
   };
 
-  const handleLoginAccount = async (username: string, pin: string) => {
+  const handleLoginAccount = async (username: string, pin: string, email?: string) => {
     try {
       const res = await apiClient.authLogin(serverUrl, {
         username,
         pin,
+        email,
         currentPlayerId: profile.id,
         name: profile.name,
         avatarColor: profile.avatarColor,
       });
       disconnectRoom();
+      rewardedGameKeysRef.current.clear();
       sessionRef.current = { playerId: res.profile.id, serverUrl };
       setProfile(res.profile);
       localStorage.setItem(PROFILE_KEY, JSON.stringify(res.profile));
       saveWalletLocal(res.wallet);
+      savePuzzleHintUsageLocal({});
+      if (res.recoveryCode) {
+        setRecoveryCodeNotice(res.recoveryCode);
+      } else {
+        setRecoveryCodeNotice(null);
+      }
+      if (res.created) {
+        // Guest upgrading to a new cloud account: preserve & push guest progress to cloud
+        applyCloudBackupSnapshot(res.cloudBackup, res.wallet.solvedPuzzles, 'merge');
+        try {
+          const cbRes = await apiClient.saveCloudBackup(serverUrl, res.profile.id, {
+            version: 1,
+            updatedAt: Date.now(),
+            solvedPuzzles: normalizeSolvedPuzzles([
+              ...solvedPuzzles,
+              ...(res.wallet.solvedPuzzles ?? []),
+              ...(res.cloudBackup?.solvedPuzzles ?? []),
+            ]),
+            stats: retentionStats,
+            localMatches: localMatches.slice(0, 20),
+          });
+          saveWalletLocal(cbRes.wallet);
+          applyCloudBackupSnapshot(cbRes.cloudBackup, cbRes.wallet.solvedPuzzles, 'replace');
+        } catch {
+          // Non-fatal: account is created; manual/subsequent backup will retry
+        }
+      } else {
+        // Logging into an existing cloud account: replace local state cleanly (no cross-account leak)
+        setPendingOverwrite(null);
+        startNewLocalGame('bot');
+        applyCloudBackupSnapshot(res.cloudBackup, res.wallet.solvedPuzzles, 'replace');
+      }
+
       showToast(
         res.created
-          ? `Đã tạo và liên kết tài khoản @${res.accountName}.`
-          : `Đã đăng nhập & đồng bộ tài khoản @${res.accountName}.`,
+          ? `Đã tạo tài khoản @${res.accountName} & cấp mã khôi phục — hãy lưu mã lại!`
+          : `Đã đăng nhập & khôi phục dữ liệu đám mây @${res.accountName}.`,
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
+    }
+  };
+
+  const handleSetupRecovery = async (input: {
+    username: string;
+    pin: string;
+    email?: string;
+    regenerateCode?: boolean;
+  }): Promise<boolean> => {
+    try {
+      const res = await apiClient.authSetupRecovery(serverUrl, {
+        playerId: profile.id,
+        ...input,
+      });
+      saveWalletLocal(res.wallet);
+      if (res.recoveryCode) setRecoveryCodeNotice(res.recoveryCode);
+      showToast('Đã cập nhật Email & Mã khôi phục mới cho tài khoản.');
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không cập nhật được khôi phục tài khoản.');
+      return false;
+    }
+  };
+
+  const handleRecoverAccount = async (input: {
+    username: string;
+    email?: string;
+    recoveryCode: string;
+    newPin: string;
+  }): Promise<boolean> => {
+    try {
+      const res = await apiClient.authRecover(serverUrl, input);
+      disconnectRoom();
+      rewardedGameKeysRef.current.clear();
+      sessionRef.current = { playerId: res.profile.id, serverUrl };
+      setProfile(res.profile);
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(res.profile));
+      saveWalletLocal(res.wallet);
+      savePuzzleHintUsageLocal({});
+      setPendingOverwrite(null);
+      startNewLocalGame('bot');
+      applyCloudBackupSnapshot(res.cloudBackup, res.wallet.solvedPuzzles, 'replace');
+      setRecoveryCodeNotice(res.nextRecoveryCode);
+      showToast(`Đã khôi phục tài khoản @${res.accountName} và cấp mã khôi phục mới!`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Khôi phục tài khoản thất bại.');
+      return false;
+    }
+  };
+
+  const handleBackupNow = async () => {
+    const res = await pushCloudBackup();
+    if (res) {
+      showToast('Đã sao lưu toàn bộ tiến trình, Cờ Thế & lịch sử lên đám mây.');
+    } else {
+      showToast('Chưa sao lưu được — kiểm tra kết nối máy chủ.');
     }
   };
 
@@ -1884,10 +2737,19 @@ export const App: React.FC = () => {
     const guest = createGuestProfile();
     const guestWallet = defaultWallet(guest.id);
     disconnectRoom();
+    rewardedGameKeysRef.current.clear();
+    suspendedLocalRef.current = null;
+    setPendingOverwrite(null);
     sessionRef.current = { playerId: guest.id, serverUrl };
     setProfile(guest);
     localStorage.setItem(PROFILE_KEY, JSON.stringify(guest));
     saveWalletLocal(guestWallet);
+    saveSolvedPuzzlesLocal([]);
+    saveRetentionStatsLocal(DEFAULT_RETENTION_STATS);
+    saveLocalMatchesLocal([]);
+    savePuzzleHintUsageLocal({});
+    setRecoveryCodeNotice(null);
+    startNewLocalGame('bot');
     void syncWithBackend(serverUrl, guest).catch(() => {});
     showToast('Đã đăng xuất tài khoản. Chuyển sang hồ sơ khách mới.');
   };
@@ -1920,11 +2782,21 @@ export const App: React.FC = () => {
       ? (onlineRoom.gameMode ?? 'co_up')
       : liveGame.gameMode ?? gameMode;
 
+  const myProLabel =
+    wallet.proPlan === 'yearly'
+      ? 'Pro Năm'
+      : wallet.proPlan === 'monthly'
+        ? 'Pro'
+        : null;
+
   const sideSeat = (s: Side) => {
     if (isServerReplay) {
       return {
         name: s === 'red' ? loadedReplay.redName : loadedReplay.blackName,
         elo: 1200,
+        isBot: false,
+        botShortLabel: '',
+        proLabel: null as string | null,
         color: s === 'red' ? '#b43222' : '#2e3440',
         clock: null,
         frame: 'none' as const,
@@ -1932,20 +2804,27 @@ export const App: React.FC = () => {
     }
     if (playMode === 'online' && onlineRoom) {
       const seat = s === 'red' ? onlineRoom.red : onlineRoom.black;
+      const isMe = seat?.playerId === profile.id;
       return {
         name: seat?.name ?? 'Đang chờ kỳ thủ…',
         elo: seat?.elo ?? 1200,
+        isBot: false,
+        botShortLabel: '',
+        proLabel: isMe ? myProLabel : null,
         color: seat?.avatarColor ?? (s === 'red' ? '#b43222' : '#2f66c2'),
         clock: onlineRoom.timeControl === 'unlimited' ? null : s === 'red' ? redClockMs : blackClockMs,
-        frame: seat?.playerId === profile.id ? wallet.equipped.avatarFrame : ('none' as const),
+        frame: isMe ? wallet.equipped.avatarFrame : ('none' as const),
       };
     }
     const modeElo = profile.ratings?.[activeGameMode]?.elo ?? profile.elo;
     if (playMode === 'bot') {
       const isHuman = s === humanSide;
       return {
-        name: isHuman ? profile.name : `AI ${BOT_LEVEL_LABELS[botLevel]} (Không tính Elo)`,
-        elo: isHuman ? modeElo : BOT_LEVEL_ELOS[botLevel],
+        name: isHuman ? profile.name : `${BOT_LEVEL_LABELS[botLevel]} (Không tính Elo)`,
+        elo: modeElo,
+        isBot: !isHuman,
+        botShortLabel: BOT_LEVEL_SHORT_LABELS[botLevel],
+        proLabel: isHuman ? myProLabel : null,
         color: isHuman ? profile.avatarColor : '#475060',
         clock: null,
         frame: isHuman ? wallet.equipped.avatarFrame : ('none' as const),
@@ -1954,6 +2833,9 @@ export const App: React.FC = () => {
     return {
       name: s === 'red' ? 'Bên Đỏ' : 'Bên Đen',
       elo: 1200,
+      isBot: false,
+      botShortLabel: '',
+      proLabel: null as string | null,
       color: s === 'red' ? '#b43222' : '#2e3440',
       clock: null,
       frame: 'none' as const,
@@ -1970,8 +2852,9 @@ export const App: React.FC = () => {
         ? 'Ranked · Tính Elo'
         : 'Tùy chọn · Không tính Elo';
 
-  const modeLabel =
-    playMode === 'online'
+  const modeLabel = isServerReplay
+    ? `Xem lại biên bản · ${GAME_MODE_LABELS[activeGameMode]} · #${loadedReplay.roomCode}`
+    : playMode === 'online'
       ? `${GAME_MODE_LABELS[activeGameMode]} · ${onlineTag} · #${onlineRoom?.code ?? '---'}`
       : playMode === 'puzzle'
         ? `Cờ thế · ${activePuzzle.title}`
@@ -2027,18 +2910,25 @@ export const App: React.FC = () => {
   };
 
   const applySetupChoice = () => {
-    if (draftMode === 'puzzle') {
-      setSetupOpen(false);
-      handleNextPuzzle();
-      return;
-    }
-    if (liveGame.log.length > 0 && !liveGame.over && playMode !== 'online') {
-      setSetupOpen(false);
-      setConfirmNewGameModal(true);
-      return;
-    }
     setSetupOpen(false);
-    startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel, draftGameMode);
+    if (draftMode === 'puzzle') {
+      const curIdx = CO_UP_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
+      const ordered =
+        curIdx >= 0
+          ? [...CO_UP_PUZZLES.slice(curIdx + 1), ...CO_UP_PUZZLES.slice(0, curIdx + 1)]
+          : CO_UP_PUZZLES;
+      const nextUnsolved = ordered.find((p) => !solvedPuzzles.includes(p.id)) ?? CO_UP_PUZZLES[0];
+      requestStartPuzzle(nextUnsolved);
+      return;
+    }
+    guardActiveLocalGame({
+      title: 'Bắt đầu ván đấu mới?',
+      body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang có ${localGame.log.length} nước đi chưa kết thúc. Xác nhận đổi thiết lập sẽ bắt đầu ván mới từ đầu.`,
+      confirmLabel: 'Xác nhận ván mới',
+      suspendCurrent: false,
+      run: () =>
+        startNewLocalGame(draftMode, draftRevealMode, draftSide, draftBotLevel, draftGameMode),
+    });
   };
 
   const rulesSection = (
@@ -2114,7 +3004,7 @@ export const App: React.FC = () => {
               className={`rail-btn${navTab === item.id ? ' active' : ''}`}
               onClick={() => {
                 if (item.id === 'play' && playMode === 'puzzle') {
-                  startNewLocalGame('bot');
+                  exitPuzzleToBoard();
                   return;
                 }
                 setNavTab(item.id);
@@ -2158,7 +3048,7 @@ export const App: React.FC = () => {
           </div>
 
           <span className="hint-note" style={{ fontSize: 11, paddingLeft: 4 }}>
-            v2.6.0 · Liquid Glass
+            v2.7.0 · Liquid Glass
           </span>
         </div>
       </aside>
@@ -2237,7 +3127,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="glass-cta"
-                onClick={() => startNewLocalGame('bot')}
+                onClick={exitPuzzleToBoard}
               >
                 Thoát Cờ Thế
               </button>
@@ -2296,6 +3186,16 @@ export const App: React.FC = () => {
                   <span>{modeLabel}</span>
                 </button>
                 <div className="head-toggles">
+                  {activeGameMode === 'co_up' && (
+                    <button
+                      type="button"
+                      className="glass-btn slim"
+                      onClick={() => setFlipGuideOpen(true)}
+                      title="Hướng dẫn lật quân Cờ Úp trong 30 giây"
+                    >
+                      Luật 30s
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={boardView === '3d' ? 'glass-cta slim' : 'glass-btn slim'}
@@ -2340,7 +3240,16 @@ export const App: React.FC = () => {
                   <div className="ps-meta">
                     <div className="ps-name-row">
                       <span>{topInfo.name}</span>
-                      <RankBadge elo={topInfo.elo} compact />
+                      {topInfo.isBot ? (
+                        <span className="glass-dot-tag compact">{topInfo.botShortLabel}</span>
+                      ) : (
+                        <RankBadge elo={topInfo.elo} compact />
+                      )}
+                      {topInfo.proLabel && (
+                        <span className="glass-dot-tag compact pro-board-tag">
+                          ★ {topInfo.proLabel}
+                        </span>
+                      )}
                     </div>
                     <span className="ps-sub">
                       {sideName(topSide)} ·{' '}
@@ -2469,7 +3378,16 @@ export const App: React.FC = () => {
                   <div className="ps-meta">
                     <div className="ps-name-row">
                       <span>{bottomInfo.name}</span>
-                      <RankBadge elo={bottomInfo.elo} compact />
+                      {bottomInfo.isBot ? (
+                        <span className="glass-dot-tag compact">{bottomInfo.botShortLabel}</span>
+                      ) : (
+                        <RankBadge elo={bottomInfo.elo} compact />
+                      )}
+                      {bottomInfo.proLabel && (
+                        <span className="glass-dot-tag compact pro-board-tag">
+                          ★ {bottomInfo.proLabel}
+                        </span>
+                      )}
                     </div>
                     <span className="ps-sub">
                       {sideName(bottomSide)} · Đã đi {displayedGame.log.length} nước · Chưa ăn:{' '}
@@ -2521,11 +3439,19 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="glass-cta"
-                        onClick={() =>
-                          playMode === 'puzzle'
-                            ? startPuzzle(activePuzzle)
-                            : startNewLocalGame(playMode)
-                        }
+                        onClick={() => {
+                          if (playMode === 'puzzle') {
+                            startPuzzleDirect(activePuzzle);
+                          } else {
+                            guardActiveLocalGame({
+                              title: 'Bắt đầu ván mới?',
+                              body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang đi ${localGame.log.length} nước chưa kết thúc. Bạn muốn hủy ván này để chơi ván mới?`,
+                              confirmLabel: 'Xác nhận ván mới',
+                              suspendCurrent: false,
+                              run: () => startNewLocalGame(playMode),
+                            });
+                          }
+                        }}
                       >
                         {playMode === 'puzzle' ? 'Giải lại' : 'Ván mới'}
                       </button>
@@ -2537,7 +3463,7 @@ export const App: React.FC = () => {
                           <button
                             type="button"
                             className="glass-btn"
-                            onClick={() => startNewLocalGame('bot')}
+                            onClick={exitPuzzleToBoard}
                           >
                             Thoát Cờ Thế
                           </button>
@@ -2559,8 +3485,13 @@ export const App: React.FC = () => {
                           if (playMode === 'puzzle') {
                             setPuzzleSolvedThisRun(false);
                             setPuzzleStep((st) => Math.max(0, st - steps));
+                            const donePuz = solvedPuzzles.includes(activePuzzle.id);
+                            const effCoins = calculatePuzzleReward(
+                              activePuzzle.rewardCoins,
+                              puzzleHintTier,
+                            );
                             setPuzzleBanner(
-                              `${activePuzzle.difficulty} · ${activePuzzle.category}: ${activePuzzle.description}`,
+                              `${activePuzzle.difficulty} · ${activePuzzle.category} (${activePuzzle.solution.length > 1 ? '2 nước' : '1 nước'} · ${donePuz ? 'Luyện tập +0 Xu' : `Thưởng +${effCoins} Xu`}): ${activePuzzle.description}`,
                             );
                           }
                           setLegalMoves([]);
@@ -2572,7 +3503,16 @@ export const App: React.FC = () => {
                         Đi lại
                       </button>
                       <button type="button" className="glass-btn" onClick={() => void handleHint()}>
-                        Gợi ý
+                        {playMode === 'puzzle'
+                          ? solvedPuzzles.includes(activePuzzle.id) ||
+                            (wallet.solvedPuzzles ?? []).includes(activePuzzle.id)
+                            ? puzzleHintTier === 0
+                              ? 'Gợi ý chiến thuật'
+                              : 'Gợi ý nước đi'
+                            : puzzleHintTier === 0
+                              ? 'Gợi ý (-20%)'
+                              : 'Gợi ý nước đi (-50%)'
+                          : 'Gợi ý'}
                       </button>
                     </>
                   ) : (
@@ -2775,10 +3715,23 @@ export const App: React.FC = () => {
             onChangeMatchesScope={handleChangeMatchesScope}
             onLoadMoreMatches={() => void handleLoadMoreMatches()}
             onOpenMatchReplay={(matchId) => void handleOpenMatchReplay(matchId)}
+            onOpenLocalReplay={handleOpenLocalReplay}
             onRefresh={() => void refreshCompeteData()}
             onJoinTournament={(id) => void handleJoinTournament(id)}
             onPlayTournament={(id) => void handlePlayTournament(id)}
-            onStartPuzzle={startPuzzle}
+            onPracticeTournamentBot={(gm, rm) => {
+              guardActiveLocalGame({
+                title: 'Đấu tập theo thể thức giải với Bot?',
+                body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang có ${localGame.log.length} nước đi chưa kết thúc. Xác nhận sẽ tạo ván đấu tập mới với Bot.`,
+                confirmLabel: 'Bắt đầu đấu tập Bot',
+                suspendCurrent: false,
+                run: () => {
+                  setNavTab('play');
+                  startNewLocalGame('bot', rm, 'red', botLevel, gm);
+                },
+              });
+            }}
+            onStartPuzzle={requestStartPuzzle}
           />
         )}
 
@@ -2914,8 +3867,16 @@ export const App: React.FC = () => {
                         className="glass-cta slim"
                         onClick={() => {
                           void handleCancelMatchmake();
-                          setNavTab('play');
-                          startNewLocalGame('bot', revealMode, humanSide, botLevel, gameMode);
+                          guardActiveLocalGame({
+                            title: 'Bắt đầu đấu với Bot?',
+                            body: `Ván ${GAME_MODE_LABELS[gameMode]} hiện tại đang có ${localGame.log.length} nước đi chưa kết thúc. Xác nhận sẽ tạo ván đấu mới với Bot.`,
+                            confirmLabel: 'Chơi ván mới với Bot',
+                            suspendCurrent: false,
+                            run: () => {
+                              setNavTab('play');
+                              startNewLocalGame('bot', revealMode, humanSide, botLevel, gameMode);
+                            },
+                          });
                         }}
                       >
                         Đánh với Bot (Không tính Elo)
@@ -2961,7 +3922,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="glass-cta"
-                    onClick={() => void connectToRoom(joinCode)}
+                    onClick={() => requestOnlineEntry(() => void connectToRoom(joinCode))}
                   >
                     Vào phòng
                   </button>
@@ -3011,7 +3972,9 @@ export const App: React.FC = () => {
                           type="button"
                           className="glass-cta slim"
                           onClick={() =>
-                            void connectToRoom(r.code, r.playersCount >= 2 ? 'spectator' : 'auto')
+                            requestOnlineEntry(() =>
+                              void connectToRoom(r.code, r.playersCount >= 2 ? 'spectator' : 'auto'),
+                            )
                           }
                         >
                           {r.playersCount >= 2 ? 'Xem' : 'Vào đấu'}
@@ -3028,14 +3991,17 @@ export const App: React.FC = () => {
         {navTab === 'vault' && (
           <VaultView
             wallet={wallet}
+            serverStatus={serverStatus}
             lastChestReward={lastChestReward}
             onDismissChestReward={() => setLastChestReward(null)}
             onCheckin={() => void handleCheckin()}
             onClaimQuest={(id) => void handleClaimQuest(id)}
+            onClaimWeeklyQuest={(id) => void handleClaimWeeklyQuest(id)}
             onOpenChest={() => void handleOpenChest()}
             onBuyItem={(id) => void handleBuyItem(id)}
             onEquipItem={(slot, id) => void handleEquipItem(slot, id)}
             onActivatePlan={(id) => void handleActivatePlan(id)}
+            onOpenProfile={() => setNavTab('profile')}
           />
         )}
 
@@ -3043,6 +4009,9 @@ export const App: React.FC = () => {
           <ProfileView
             profile={profile}
             wallet={wallet}
+            retentionStats={retentionStats}
+            solvedPuzzles={solvedPuzzles}
+            localMatches={localMatches}
             avatarColors={AVATAR_COLORS}
             serverUrl={serverUrl}
             serverStatus={serverStatus}
@@ -3053,6 +4022,12 @@ export const App: React.FC = () => {
             showViSub={showViSub}
             showEvalBar={showEvalBar}
             muted={muted}
+            recoveryCodeNotice={recoveryCodeNotice}
+            onDismissRecoveryCode={() => setRecoveryCodeNotice(null)}
+            onCopyText={(label, text) => {
+              void nativeShare(label, text);
+              showToast(`Đã sao chép ${label}.`);
+            }}
             onChangeName={(name) => {
               const next = { ...profile, name };
               setProfile(next);
@@ -3069,7 +4044,11 @@ export const App: React.FC = () => {
             }}
             onLoginAccount={handleLoginAccount}
             onChangePin={handleChangePin}
+            onSetupRecovery={handleSetupRecovery}
+            onRecoverAccount={handleRecoverAccount}
+            onBackupNow={handleBackupNow}
             onLogoutAccount={handleLogoutAccount}
+            onOpenLocalReplay={handleOpenLocalReplay}
             onSaveServerUrl={async (url) => {
               const nextUrl = setSavedServerUrl(url);
               disconnectRoom();
@@ -3099,7 +4078,7 @@ export const App: React.FC = () => {
             className={`mb-btn${navTab === item.id ? ' active' : ''}`}
             onClick={() => {
               if (item.id === 'play' && playMode === 'puzzle') {
-                startNewLocalGame('bot');
+                exitPuzzleToBoard();
                 return;
               }
               setNavTab(item.id);
@@ -3168,7 +4147,7 @@ export const App: React.FC = () => {
             {draftMode === 'bot' && (
               <>
                 <label className="field-label" htmlFor="setup-bot-level">
-                  Độ khó AI (6 cấp · Không tính Elo):
+                  Cấp độ Bot (6 cấp · Thang Bot riêng, không tính Elo):
                   <select
                     id="setup-bot-level"
                     name="botLevel"
@@ -3178,7 +4157,7 @@ export const App: React.FC = () => {
                   >
                     {BOT_LEVEL_ORDER.map((lvl) => (
                       <option key={lvl} value={lvl}>
-                        {BOT_LEVEL_LABELS[lvl]} (~{BOT_LEVEL_ELOS[lvl]} Elo)
+                        {BOT_LEVEL_LABELS[lvl]}
                       </option>
                     ))}
                   </select>
@@ -3221,7 +4200,7 @@ export const App: React.FC = () => {
                         className="glass-btn"
                         onClick={() => {
                           setSetupOpen(false);
-                          if (nextOne) startPuzzle(nextOne);
+                          if (nextOne) requestStartPuzzle(nextOne);
                         }}
                       >
                         {diff} ({doneCnt}/{list.length})
@@ -3273,45 +4252,64 @@ export const App: React.FC = () => {
       )}
 
       {/* Confirmation Guard Against Mid-Game Mode/Rule Wipe */}
-      {confirmNewGameModal && (
-        <div className="modal-backdrop" onClick={() => setConfirmNewGameModal(false)}>
+      {pendingOverwrite && (
+        <div className="modal-backdrop" onClick={() => setPendingOverwrite(null)}>
           <div className="glass-modal modal-card controls" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ margin: 0 }}>Bắt đầu ván mới?</h3>
-            <p className="hint-note">
-              Ván hiện tại đang có {liveGame.log.length} nước đi. Xác nhận đổi chế độ hoặc luật ăn quân úp sẽ tạo ván cờ mới.
-            </p>
+            <h3 style={{ margin: 0 }}>{pendingOverwrite.title}</h3>
+            <p className="hint-note">{pendingOverwrite.body}</p>
             <div className="btn-row">
               <button
                 type="button"
                 className="glass-cta"
                 onClick={() => {
-                  setConfirmNewGameModal(false);
-                  if (draftMode !== 'puzzle') {
-                    startNewLocalGame(
-                      draftMode,
-                      draftRevealMode,
-                      draftSide,
-                      draftBotLevel,
-                      draftGameMode,
-                    );
-                  } else {
-                    handleNextPuzzle();
-                  }
+                  const action = pendingOverwrite.run;
+                  setPendingOverwrite(null);
+                  action();
                 }}
               >
-                Xác nhận ván mới
+                {pendingOverwrite.confirmLabel}
               </button>
               <button
                 type="button"
                 className="glass-btn"
-                onClick={() => setConfirmNewGameModal(false)}
+                onClick={() => setPendingOverwrite(null)}
               >
-                Giữ nguyên ván hiện tại
+                Ở lại ván hiện tại
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onStart={({ gameMode: pickedGameMode, playMode: pickedPlayMode, openGuide }) => {
+          setOnboardingOpen(false);
+          try {
+            localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+          } catch {
+            // ignore
+          }
+          startNewLocalGame(
+            pickedPlayMode,
+            pickedGameMode === 'co_tuong' ? 'flip' : revealMode,
+            'red',
+            botLevel,
+            pickedGameMode,
+          );
+          if (openGuide) setFlipGuideOpen(true);
+        }}
+        onDismiss={() => {
+          setOnboardingOpen(false);
+          try {
+            localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+          } catch {
+            // ignore
+          }
+        }}
+      />
+
+      <FlipGuideModal open={flipGuideOpen} onClose={() => setFlipGuideOpen(false)} />
 
       {/* Mobile Inspector Modal (Biên bản / Quân / Luật) */}
       {mobileSheetOpen && (

@@ -1,5 +1,6 @@
 import type {
   ChestReward,
+  CloudBackupPayload,
   CosmeticSlot,
   GameMode,
   LeaderboardEntry,
@@ -7,6 +8,7 @@ import type {
   MatchType,
   PlayerProfile,
   PublicRoomSummary,
+  PuzzleHintTier,
   RevealMode,
   SeasonChampionInfo,
   TimeControlId,
@@ -310,11 +312,27 @@ export const apiClient = {
   },
 
   claimQuest(baseUrl: string, playerId: string, questId: string) {
-    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/quest-claim', {
-      method: 'POST',
-      authPlayerId: playerId,
-      body: JSON.stringify({ playerId, questId }),
-    });
+    return req<{ wallet: WalletState; coinsAdded?: number; gemsAdded?: number }>(
+      baseUrl,
+      '/api/wallet/quest-claim',
+      {
+        method: 'POST',
+        authPlayerId: playerId,
+        body: JSON.stringify({ playerId, questId }),
+      },
+    );
+  },
+
+  claimWeeklyQuest(baseUrl: string, playerId: string, questId: string) {
+    return req<{ wallet: WalletState; coinsAdded: number; gemsAdded: number }>(
+      baseUrl,
+      '/api/wallet/weekly-claim',
+      {
+        method: 'POST',
+        authPlayerId: playerId,
+        body: JSON.stringify({ playerId, questId }),
+      },
+    );
   },
 
   buyShopItem(baseUrl: string, playerId: string, itemId: string) {
@@ -346,11 +364,25 @@ export const apiClient = {
     playerId: string,
     outcome: 'win' | 'draw' | 'loss' | 'puzzle',
     flips = 0,
+    opts?: { puzzleId?: string; hintLevel?: PuzzleHintTier; isBot?: boolean },
   ) {
-    return req<{ wallet: WalletState }>(baseUrl, '/api/wallet/reward-game', {
+    return req<{
+      wallet: WalletState;
+      coinsAdded: number;
+      gemsAdded: number;
+      alreadySolved?: boolean;
+      note?: string;
+    }>(baseUrl, '/api/wallet/reward-game', {
       method: 'POST',
       authPlayerId: playerId,
-      body: JSON.stringify({ playerId, outcome, flips }),
+      body: JSON.stringify({
+        playerId,
+        outcome,
+        flips,
+        puzzleId: opts?.puzzleId,
+        hintLevel: opts?.hintLevel,
+        isBot: opts?.isBot,
+      }),
     });
   },
 
@@ -371,6 +403,7 @@ export const apiClient = {
     input: {
       username: string;
       pin: string;
+      email?: string;
       currentPlayerId?: string;
       name?: string;
       avatarColor?: string;
@@ -382,12 +415,82 @@ export const apiClient = {
       accountName: string;
       created: boolean;
       sessionToken?: string;
+      recoveryCode?: string;
+      cloudBackup?: CloudBackupPayload | null;
     }>(baseUrl, '/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(input),
     });
     if (res.sessionToken) setSessionToken(res.profile.id, res.sessionToken);
     return res;
+  },
+
+  authSetupRecovery(
+    baseUrl: string,
+    input: {
+      playerId: string;
+      username: string;
+      pin: string;
+      email?: string;
+      regenerateCode?: boolean;
+    },
+  ) {
+    return req<{
+      ok: true;
+      recoveryEmail: string | null;
+      recoveryCode?: string;
+      wallet: WalletState;
+    }>(baseUrl, '/api/auth/recovery-setup', {
+      method: 'POST',
+      authPlayerId: input.playerId,
+      body: JSON.stringify(input),
+    });
+  },
+
+  async authRecover(
+    baseUrl: string,
+    input: {
+      username: string;
+      email?: string;
+      recoveryCode: string;
+      newPin: string;
+    },
+  ) {
+    const res = await req<{
+      profile: PlayerProfile;
+      wallet: WalletState;
+      accountName: string;
+      sessionToken: string;
+      nextRecoveryCode: string;
+      cloudBackup: CloudBackupPayload | null;
+    }>(baseUrl, '/api/auth/recover', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (res.sessionToken) setSessionToken(res.profile.id, res.sessionToken);
+    return res;
+  },
+
+  getCloudBackup(baseUrl: string, playerId: string) {
+    return req<{
+      cloudBackup: CloudBackupPayload | null;
+      cloudBackupAt: number | null;
+      solvedPuzzles: string[];
+    }>(baseUrl, `/api/cloud/backup/${encodeURIComponent(playerId)}`, {
+      authPlayerId: playerId,
+    });
+  },
+
+  saveCloudBackup(baseUrl: string, playerId: string, backup: Partial<CloudBackupPayload>) {
+    return req<{
+      wallet: WalletState;
+      cloudBackup: CloudBackupPayload;
+      cloudBackupAt: number;
+    }>(baseUrl, '/api/cloud/backup', {
+      method: 'POST',
+      authPlayerId: playerId,
+      body: JSON.stringify({ playerId, backup }),
+    });
   },
 
   async authChangePin(

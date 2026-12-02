@@ -1,7 +1,15 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { TIME_CONTROLS } from '@co-up/game-core';
-import type { CosmeticSlot, GameMode, MatchType, RevealMode, TimeControlId } from '@co-up/game-core';
+import type {
+  CloudBackupPayload,
+  CosmeticSlot,
+  GameMode,
+  MatchType,
+  PuzzleHintTier,
+  RevealMode,
+  TimeControlId,
+} from '@co-up/game-core';
 import type { Env } from './env.js';
 import { GameRoomDO } from './room-do.js';
 import { LobbyDO } from './lobby-do.js';
@@ -57,7 +65,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'co-up-viet-api',
-    version: '2.6.0',
+    version: '2.7.0',
     timestamp: Date.now(),
   });
 });
@@ -321,10 +329,24 @@ app.post('/api/wallet/quest-claim', async (c) => {
   const authErr = await authorizePlayer(c, lobby, body.playerId);
   if (authErr) return authErr;
   try {
-    const wallet = await lobby.claimQuest(body.playerId, body.questId);
-    return c.json({ wallet });
+    const res = await lobby.claimQuest(body.playerId, body.questId);
+    return c.json(res);
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Lỗi nhận thưởng' }, 400);
+  }
+});
+
+app.post('/api/wallet/weekly-claim', async (c) => {
+  const body = (await c.req.json()) as { playerId?: string; questId?: string };
+  if (!body.playerId || !body.questId) return c.json({ error: 'Thiếu dữ liệu' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
+  try {
+    const res = await lobby.claimWeeklyQuest(body.playerId, body.questId);
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lỗi nhận thưởng mục tiêu tuần' }, 400);
   }
 });
 
@@ -375,13 +397,20 @@ app.post('/api/wallet/reward-game', async (c) => {
     playerId?: string;
     outcome?: 'win' | 'draw' | 'loss' | 'puzzle';
     flips?: number;
+    puzzleId?: string;
+    hintLevel?: PuzzleHintTier;
+    isBot?: boolean;
   };
   if (!body.playerId || !body.outcome) return c.json({ error: 'Thiếu dữ liệu' }, 400);
   const lobby = c.env.LOBBY.getByName('global-lobby');
   const authErr = await authorizePlayer(c, lobby, body.playerId);
   if (authErr) return authErr;
-  const wallet = await lobby.grantGameReward(body.playerId, body.outcome, body.flips ?? 0);
-  return c.json({ wallet });
+  const res = await lobby.grantGameReward(body.playerId, body.outcome, body.flips ?? 0, {
+    puzzleId: body.puzzleId,
+    hintLevel: body.hintLevel,
+    isBot: body.isBot,
+  });
+  return c.json(res);
 });
 
 app.post('/api/wallet/activate-plan', async (c) => {
@@ -401,10 +430,25 @@ app.post('/api/wallet/activate-plan', async (c) => {
   }
 });
 
+function parseAuthDoError(
+  err: unknown,
+  fallback: string,
+  defaultStatus: 400 | 401 = 400,
+): { message: string; status: 400 | 401 | 429 } {
+  const raw = err instanceof Error ? err.message : fallback;
+  const isRateLimited =
+    (err as { statusCode?: number })?.statusCode === 429 ||
+    raw.includes('RATE_LIMITED:') ||
+    raw.includes('Thử sai quá nhiều lần');
+  const message = raw.replace(/^.*RATE_LIMITED:/, '').trim() || fallback;
+  return { message, status: isRateLimited ? 429 : defaultStatus };
+}
+
 app.post('/api/auth/login', async (c) => {
   const body = (await c.req.json()) as {
     username?: string;
     pin?: string;
+    email?: string;
     currentPlayerId?: string;
     name?: string;
     avatarColor?: string;
@@ -417,14 +461,95 @@ app.post('/api/auth/login', async (c) => {
     const res = await lobby.loginAccount({
       username: body.username,
       pin: body.pin,
+      email: body.email,
       currentPlayerId: body.currentPlayerId,
       name: body.name,
       avatarColor: body.avatarColor,
     });
     return c.json(res);
   } catch (err) {
-    return c.json({ error: err instanceof Error ? err.message : 'Đăng nhập thất bại.' }, 401);
+    const parsed = parseAuthDoError(err, 'Đăng nhập thất bại.', 401);
+    return c.json({ error: parsed.message }, parsed.status);
   }
+});
+
+app.post('/api/auth/recovery-setup', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    username?: string;
+    pin?: string;
+    email?: string;
+    regenerateCode?: boolean;
+  };
+  if (!body.playerId || !body.username || !body.pin) {
+    return c.json({ error: 'Cần nhập đầy đủ tài khoản và mã PIN hiện tại.' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
+  try {
+    const res = await lobby.setupAccountRecovery({
+      playerId: body.playerId,
+      username: body.username,
+      pin: body.pin,
+      email: body.email,
+      regenerateCode: body.regenerateCode,
+    });
+    return c.json(res);
+  } catch (err) {
+    const parsed = parseAuthDoError(err, 'Không thiết lập được khôi phục tài khoản.', 400);
+    return c.json({ error: parsed.message }, parsed.status);
+  }
+});
+
+app.post('/api/auth/recover', async (c) => {
+  const body = (await c.req.json()) as {
+    username?: string;
+    email?: string;
+    recoveryCode?: string;
+    newPin?: string;
+  };
+  if (!body.username || !body.recoveryCode || !body.newPin) {
+    return c.json({ error: 'Cần nhập tên tài khoản, mã khôi phục và mã PIN mới.' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  try {
+    const res = await lobby.recoverAccountWithCode({
+      username: body.username,
+      email: body.email,
+      recoveryCode: body.recoveryCode,
+      newPin: body.newPin,
+    });
+    return c.json(res);
+  } catch (err) {
+    const parsed = parseAuthDoError(err, 'Khôi phục tài khoản thất bại.', 400);
+    return c.json({ error: parsed.message }, parsed.status);
+  }
+});
+
+app.get('/api/cloud/backup/:playerId', async (c) => {
+  const playerId = c.req.param('playerId').trim();
+  if (!playerId) return c.json({ error: 'Thiếu playerId' }, 400);
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, playerId);
+  if (authErr) return authErr;
+  const res = await lobby.getCloudBackup(playerId);
+  return c.json(res);
+});
+
+app.post('/api/cloud/backup', async (c) => {
+  const body = (await c.req.json()) as {
+    playerId?: string;
+    backup?: Partial<CloudBackupPayload>;
+  };
+  if (!body.playerId || !body.backup) {
+    return c.json({ error: 'Thiếu dữ liệu sao lưu đám mây.' }, 400);
+  }
+  const lobby = c.env.LOBBY.getByName('global-lobby');
+  const authErr = await authorizePlayer(c, lobby, body.playerId);
+  if (authErr) return authErr;
+  const res = await lobby.saveCloudBackup(body.playerId, body.backup);
+  return c.json(res);
 });
 
 app.post('/api/auth/change-pin', async (c) => {
@@ -437,11 +562,18 @@ app.post('/api/auth/change-pin', async (c) => {
     return c.json({ error: 'Cần nhập tài khoản, mã PIN cũ và mã PIN mới.' }, 400);
   }
   const lobby = c.env.LOBBY.getByName('global-lobby');
+  const token = extractBearerToken(c.req.header('Authorization'));
+  if (!token) {
+    return c.json({ error: 'Thiếu phiên đăng nhập hợp lệ.', code: 'AUTH_REQUIRED' }, 401);
+  }
+  const session = await lobby.verifySessionToken(token);
+  if (!session) {
+    return c.json({ error: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ.', code: 'AUTH_REQUIRED' }, 401);
+  }
   try {
     const accountPlayerId = await lobby.getAccountPlayerId(body.username);
-    if (accountPlayerId) {
-      const authErr = await authorizePlayer(c, lobby, accountPlayerId);
-      if (authErr) return authErr;
+    if (!accountPlayerId || accountPlayerId !== session.playerId) {
+      return c.json({ error: 'Không có quyền thao tác thay người chơi khác.', code: 'AUTH_FORBIDDEN' }, 403);
     }
     const res = await lobby.changeAccountPin({
       username: body.username,
@@ -450,7 +582,8 @@ app.post('/api/auth/change-pin', async (c) => {
     });
     return c.json(res);
   } catch (err) {
-    return c.json({ error: err instanceof Error ? err.message : 'Đổi mã PIN thất bại.' }, 400);
+    const parsed = parseAuthDoError(err, 'Đổi mã PIN thất bại.', 400);
+    return c.json({ error: parsed.message }, parsed.status);
   }
 });
 

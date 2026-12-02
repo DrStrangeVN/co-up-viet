@@ -56,7 +56,7 @@ async function run() {
 
   console.log('3. Creating online room (capturer reveal mode)...');
   const room = await jsonReq('/api/rooms', 'POST', {
-    hostName: 'Kỳ Thủ Đỏ',
+    hostName: 'Kỳ Thủ Kiểm Thử',
     hostElo: 1200,
     timeControl: 'rapid10',
     revealMode: 'capturer',
@@ -269,9 +269,13 @@ async function run() {
   });
   assert.equal(unauthAward.status, 403);
 
+  // v2.7.0: synthetic e2e-* / 'Kỳ Thủ Đỏ' test players must NOT pollute public leaderboards
   const lbCoUp = await jsonReq('/api/leaderboard?mode=co_up');
-  const redEntry = lbCoUp.entries.find((e) => e.id === p1Id);
-  assert.ok(redEntry && redEntry.elo === 1220);
+  assert.equal(
+    lbCoUp.entries.some((e) => e.id === p1Id || e.name === 'Kỳ Thủ Đỏ'),
+    false,
+    'Synthetic e2e players must be filtered from public Cờ Úp leaderboard',
+  );
 
   if (ADMIN_KEY) {
     const awardRes = await fetch(`${BASE_HTTP}/api/seasons/award`, {
@@ -293,19 +297,55 @@ async function run() {
   assert.ok(replayData.replay && Array.isArray(replayData.replay.initialPieces));
 
   const lbCoTuong = await jsonReq('/api/leaderboard?mode=co_tuong');
-  const ctEntry = lbCoTuong.entries.find((e) => e.id === p3Id);
-  assert.ok(ctEntry && ctEntry.elo === 1220);
+  assert.equal(
+    lbCoTuong.entries.some((e) => e.id === p3Id || e.name === 'Kỳ Thủ Tướng'),
+    false,
+    'Synthetic e2e players must be filtered from public Cờ Tướng leaderboard',
+  );
 
   rRedWs.close();
   rBlackWs.close();
   ctRedWs.close();
   ctBlackWs.close();
 
-  console.log('9. Testing Wallet (checkin, buy, equip, mystery chest)...');
+  console.log('9. Testing v2.7 Wallet (rebalanced checkin, puzzle anti-farming, quests, buy, equip, mystery chest)...');
   const w0 = await jsonReq(`/api/wallet/${p1Id}`);
-  assert.ok(w0.wallet.coins >= 620, 'Winner should receive coins');
+  // 500 start + 2 wins (45*2) + 1 loss (15) = 605 Xu
+  assert.ok(w0.wallet.coins >= 605, `Winner should receive rebalanced match coins (got ${w0.wallet.coins})`);
   const checkin = await jsonReq('/api/wallet/checkin', 'POST', { playerId: p1Id });
-  assert.equal(checkin.coinsAdded, 100);
+  assert.equal(checkin.coinsAdded, 50);
+  assert.equal(checkin.gemsAdded, 1);
+
+  // Puzzle first solve pays exact 40 Xu; repeat solve pays 0 Xu & alreadySolved=true
+  const puz1 = await jsonReq('/api/wallet/reward-game', 'POST', {
+    playerId: p1Id,
+    outcome: 'puzzle',
+    puzzleId: 'puzzle-01-si-chien-pha-cung',
+    hintLevel: 0,
+  });
+  assert.equal(puz1.coinsAdded, 40);
+  assert.equal(puz1.alreadySolved, false);
+  const puz1Repeat = await jsonReq('/api/wallet/reward-game', 'POST', {
+    playerId: p1Id,
+    outcome: 'puzzle',
+    puzzleId: 'puzzle-01-si-chien-pha-cung',
+    hintLevel: 0,
+  });
+  assert.equal(puz1Repeat.coinsAdded, 0);
+  assert.equal(puz1Repeat.alreadySolved, true);
+
+  // Claim daily quests + weekly ranked goal to afford zen-bamboo (850 Xu) + chest (200 Xu)
+  await jsonReq('/api/wallet/quest-claim', 'POST', { playerId: p1Id, questId: 'play-1' });
+  await jsonReq('/api/wallet/quest-claim', 'POST', { playerId: p1Id, questId: 'win-1' });
+  await jsonReq('/api/wallet/quest-claim', 'POST', { playerId: p1Id, questId: 'puzzle-1' });
+  await jsonReq('/api/wallet/weekly-claim', 'POST', { playerId: p1Id, questId: 'weekly-ranked-1' });
+  await jsonReq('/api/wallet/reward-game', 'POST', {
+    playerId: p1Id,
+    outcome: 'puzzle',
+    puzzleId: 'puzzle-19-phe-xe-dan-tuong-2n',
+    hintLevel: 0,
+  });
+
   const bought = await jsonReq('/api/wallet/buy', 'POST', { playerId: p1Id, itemId: 'zen-bamboo' });
   assert.ok(bought.wallet.owned.includes('zen-bamboo'));
   assert.equal(bought.wallet.equipped.boardSkin, 'zen-bamboo');
@@ -323,13 +363,13 @@ async function run() {
   const joined = await jsonReq(`/api/tournaments/${tourId}/join`, 'POST', {
     playerId: p1Id,
     name: 'Kỳ Thủ Đỏ',
-    elo: redEntry.elo,
+    elo: p1AfterCt.profile.ratings.co_up.elo,
   });
   assert.equal(joined.tournaments.find((t) => t.id === tourId)?.joined, true);
   const tMatch = await jsonReq(`/api/tournaments/${tourId}/play`, 'POST', {
     playerId: p1Id,
     name: 'Kỳ Thủ Đỏ',
-    elo: redEntry.elo,
+    elo: p1AfterCt.profile.ratings.co_up.elo,
   });
   assert.match(tMatch.roomCode, /^[A-Z0-9]{6}$/);
 

@@ -15,6 +15,14 @@ export const PUZZLE_CATEGORIES: PuzzleCategory[] = [
   'Tàn cuộc',
 ];
 
+export type PuzzleHintTier = 0 | 1 | 2;
+
+export const PUZZLE_HINT_REWARD_MULTIPLIER: Record<PuzzleHintTier, number> = {
+  0: 1,
+  1: 0.8,
+  2: 0.5,
+};
+
 function p(
   id: number,
   side: 'red' | 'black',
@@ -40,18 +48,19 @@ function p(
 
 export const CO_UP_PUZZLES: PuzzleDef[] = [
   // =========================================================================
-  // 1–6: CƠ BẢN (60 Xu)
+  // 1–6: CƠ BẢN (40 Xu · thưởng lần giải đầu tiên)
   // =========================================================================
   {
     id: 'puzzle-01-si-chien-pha-cung',
     title: 'Sĩ chiến phá cung',
     difficulty: 'Cơ bản',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'mate',
     description:
-      'Trong Cờ Úp, Sĩ đã lật được phép xuất cung trợ công. Dùng Sĩ Đỏ tại tâm cung yểm trợ Xe chém đáy chiếu bí!',
-    hint: 'Đưa Xe từ (2,5) thẳng lên (0,5) có Sĩ (1,4) bảo vệ.',
+      'Trong Cờ Úp, Sĩ đã lật được phép xuất cung tham gia tấn công. Hãy tìm đòn phối hợp chiếu bí trong 1 nước.',
+    strategicHint: 'Tận dụng Sĩ Đỏ đã áp sát cung Đen làm điểm tựa cho quân chủ lực đánh xuống hàng đáy.',
+    hint: 'Đưa Xe từ cột 6, hàng 3 tiến thẳng lên cột 6, hàng 1 (có Sĩ cột 5, hàng 2 bảo vệ).',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -67,11 +76,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Tượng vượt hà diệt Xe',
     difficulty: 'Cơ bản',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'tactic',
     description:
-      'Tượng Đỏ đã lật ngửa và vượt sông sang đất Đen. Tìm nước Tượng bay chéo diệt Xe đối phương đang giữ lộ giữa.',
-    hint: 'Đi Tượng từ (4,2) sang (2,4) ăn gọn Xe Đen.',
+      'Quân Tượng Đỏ đã lật ngửa và có quyền vượt sông sang đất đối phương. Hãy tìm nước đoạt quân chủ lực của Đen.',
+    strategicHint: 'Kiểm tra các đường chéo hình điền của Tượng Đỏ đang ngắm vào trục giữa.',
+    hint: 'Đưa Tượng từ cột 3, hàng 5 bay chéo lên cột 5, hàng 3 ăn gọn Xe Đen.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -87,11 +97,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Bạch kiểm Tướng khóa lộ',
     difficulty: 'Cơ bản',
     category: 'Sát cục 1 nước',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'mate',
     description:
-      'Tướng Đỏ giữ sẵn lộ 4, Tốt Đỏ khóa cửa trên của Tướng Đen. Dùng Xe chém hàng đáy tạo đòn Tướng trợ công chiếu hết!',
-    hint: 'Kéo Xe từ (2,0) lên (0,0) chiếu bí hàng đáy.',
+      'Tướng Đen đang bị kẹt sát biên cung khi mặt Tướng Đỏ trông sẵn lộ kế bên. Tìm nước dứt điểm trong 1 lượt.',
+    strategicHint: 'Đánh vào hàng đáy để lợi dụng quy tắc hai Tướng không được đối mặt trực tiếp.',
+    hint: 'Đưa Xe từ cột 1, hàng 3 tiến lên cột 1, hàng 1 chiếu bí hàng đáy.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 5),
@@ -106,11 +117,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Song Xe thác sát',
     difficulty: 'Cơ bản',
     category: 'Sát cục 1 nước',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'mate',
     description:
-      'Một Xe đã khóa chặt tuyến hai của cung Đen. Xe còn lại chỉ cần một nhát chém hàng đáy để kết thúc ván cờ.',
-    hint: 'Đưa Xe từ (3,1) tiến thẳng lên (0,1) chiếu bí.',
+      'Hai Xe Đỏ đang áp sát cung Đen trống trải. Tìm nước chiếu kết thúc ván cờ ngay lập tức.',
+    strategicHint: 'Một Xe đã khóa tuyến hai; hãy đưa Xe còn lại khóa nốt hàng đáy.',
+    hint: 'Đưa Xe từ cột 2, hàng 4 tiến thẳng lên cột 2, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -125,11 +137,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Pháo trùng công sát',
     difficulty: 'Cơ bản',
     category: 'Sát cục 1 nước',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'mate',
     description:
-      'Hai Pháo nối đuôi trên lộ 5 có Xe và Tướng giữ sẵn sườn. Bình Pháo sau vào trục dọc Tướng Đen tung đòn Pháo trùng chí mạng!',
-    hint: 'Bình Pháo dưới từ (6,4) sang (6,5) bắn thẳng qua ngòi Pháo (4,5).',
+      'Đỏ sở hữu song Pháo kết hợp Xe khóa sườn cung Đen. Tìm thế chiếu bí chí mạng trong 1 nước.',
+    strategicHint: 'Tạo đội hình hai Pháo nối đuôi nhau thẳng trục Tướng Đen.',
+    hint: 'Bình Pháo sau từ cột 5, hàng 7 sang cột 6, hàng 7 bắn qua ngòi Pháo tại cột 6, hàng 5.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 5),
@@ -145,11 +158,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Tốt lụt áp sát cung tâm',
     difficulty: 'Cơ bản',
     category: 'Tàn cuộc',
-    rewardCoins: 60,
+    rewardCoins: 40,
     goalType: 'mate',
     description:
-      'Trong tàn cuộc, Tốt Đỏ đã qua sông có Sĩ trợ chiến yểm trợ. Một bước tiến Tốt là dứt điểm ván đấu!',
-    hint: 'Đẩy Tốt từ (2,5) tiến lên (1,5) có Sĩ (2,4) bảo vệ.',
+      'Tàn cuộc sát cung: lực lượng Đỏ đã vây kín đường thoát của Tướng Đen. Tìm nhát chiếu kết liễu trong 1 nước.',
+    strategicHint: 'Đẩy quân áp sát ngay trước mặt Tướng Đen khi đã có Sĩ chiến bảo vệ phía sau.',
+    hint: 'Đẩy Tốt từ cột 6, hàng 3 tiến lên cột 6, hàng 2 (có Sĩ cột 7, hàng 3 bảo vệ).',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 5),
@@ -163,18 +177,19 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
   },
 
   // =========================================================================
-  // 7–12: TRUNG CẤP (80–100 Xu)
+  // 7–12: TRUNG CẤP (60 Xu)
   // =========================================================================
   {
     id: 'puzzle-07-phao-ngoai-up',
     title: 'Mượn quân úp làm ngòi Pháo',
     difficulty: 'Trung cấp',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 80,
+    rewardCoins: 60,
     goalType: 'mate',
     description:
-      'Quân úp của Đen đứng giữa lộ 4 trở thành ngòi cho Pháo Đỏ. Điều Xe vào (1,4) để tạo thế Xe công kết hợp Pháo thủ hiểm hóc!',
-    hint: 'Đưa Xe từ (1,0) sang (1,4) chiếu sát — Tướng Đen không thể ăn Xe vì dính Pháo Đỏ bắn qua quân úp.',
+      'Một quân úp của Đen đứng chắn ngay trục giữa trước mặt Tướng. Hãy khai thác chính quân úp đó để tung đòn sát cục 1 nước.',
+    strategicHint: 'Quân úp đối phương có thể làm ngòi cho Pháo Đỏ ghim chặt Tướng Đen nếu Xe tiến vào tâm cung.',
+    hint: 'Đưa Xe từ cột 1, hàng 2 bình sang cột 5, hàng 2 chiếu bí — Tướng Đen không thể ăn Xe vì hở Pháo Đỏ.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -192,11 +207,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Mã ngọa tào khóa cung',
     difficulty: 'Trung cấp',
     category: 'Sát cục 1 nước',
-    rewardCoins: 80,
+    rewardCoins: 60,
     goalType: 'mate',
     description:
-      'Xe Đỏ đã chiếm sẵn tuyến 2 giữ cửa thoát. Tung Mã vào vị trí Ngọa Tào để tung đòn sát cục không lời giải.',
-    hint: 'Nhảy Mã từ (3,1) lên (1,2) chiếu bí qua khe hở (1,3).',
+      'Tướng Đen bị quân nhà chặn hai bên cánh, Xe Đỏ khóa tuyến dưới. Tìm đòn sát cục kinh điển trong 1 nước.',
+    strategicHint: 'Tìm điểm nhảy Ngọa Tào cho quân Mã để vừa chiếu vừa không cho Tướng Đen thoát.',
+    hint: 'Nhảy Mã từ cột 2, hàng 4 lên cột 3, hàng 2 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -213,11 +229,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Tượng chiến khóa cung',
     difficulty: 'Trung cấp',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 80,
+    rewardCoins: 60,
     goalType: 'mate',
     description:
-      'Đặc sản Cờ Úp: Tượng Đỏ đã lật bay sang đất Đen giữ mắt chiếu, Tốt khóa cửa cung. Đưa Xe chém đáy có Tượng trợ công chiếu bí!',
-    hint: 'Đưa Xe từ (3,5) lên (0,5) có Tượng Đỏ (2,3) trông chéo bảo vệ.',
+      'Tượng Đỏ đã lật và vượt sông áp sát cung Đen. Hãy tận dụng điểm bảo vệ bất ngờ của Tượng để dứt điểm trong 1 nước.',
+    strategicHint: 'Tượng ở đất địch có thể bảo vệ điểm chém đáy ngay sát Tướng Đen.',
+    hint: 'Đưa Xe từ cột 6, hàng 4 tiến lên cột 6, hàng 1 (có Tượng tại cột 4, hàng 3 bảo vệ chéo).',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -234,11 +251,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Mã hậu Pháo kinh điển',
     difficulty: 'Trung cấp',
     category: 'Sát cục 1 nước',
-    rewardCoins: 80,
+    rewardCoins: 60,
     goalType: 'mate',
     description:
-      'Mã Đỏ đã chiếm góc cung đối diện làm ngòi. Đưa Pháo vào trục đứng sau lưng Mã để tung tuyệt chiêu Mã hậu Pháo!',
-    hint: 'Chuyển Pháo từ (4,6) sang (4,3) tạo sát cục Mã-Pháo.',
+      'Mã Đỏ đã chiếm được vị trí hiểm góc cung Đen. Tìm nước phối hợp với Pháo tạo đòn sát cục kinh điển.',
+    strategicHint: 'Đặt Pháo thẳng trục phía sau Mã để vừa mượn ngòi vừa khóa đường di chuyển của Tướng Đen.',
+    hint: 'Bình Pháo từ cột 7, hàng 5 sang cột 4, hàng 5 hoàn tất thế Mã hậu Pháo.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 3),
@@ -254,11 +272,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Khai cuộc mở Xe biên đoạt tiên',
     difficulty: 'Trung cấp',
     category: 'Khai cuộc lật quân',
-    rewardCoins: 80,
+    rewardCoins: 60,
     goalType: 'tactic',
     description:
-      'Ngay ở khai cuộc, quân úp tại vị trí Xe (9,0) đang nhòm thẳng quân úp ở lộ biên của Đen. Lập tức mở Xe ăn quân đoạt thế chủ động!',
-    hint: 'Đi quân úp ở (9,0) tiến thẳng lên (0,0) theo đường Xe để lật quân và ăn gọn quân úp (0,0) của Đen.',
+      'Đầu ván Cờ Úp: cánh trái Đen đang trống lộ biên sau Chốt. Hãy chọn nước mở quân úp để chiếm tuyến hà và giành tiên thủ.',
+    strategicHint: 'Kích hoạt quân úp ở góc biên tiến lên chiếm tuyến hà, vừa lật quân vừa gây sức ép dọc biên.',
+    hint: 'Đi quân úp ở cột 1, hàng 10 tiến lên cột 1, hàng 5 theo đường Xe để lật quân và chiếm lộ biên.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -275,11 +294,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Song Xe liên hoàn (2 nước)',
     difficulty: 'Trung cấp',
     category: 'Sát cục 2 nước',
-    rewardCoins: 100,
+    rewardCoins: 60,
     goalType: 'mate',
     description:
-      'Cửa cung Đen vẫn còn quân Sĩ che chắn. Dùng một Xe chiếu phá thế buộc Tướng Đen lùi/tiến vào cạm bẫy, rồi Xe thứ hai kết liễu trong nước kế tiếp!',
-    hint: 'Nước 1: Đưa Xe (2,1) sang (1,1) chiếu Tướng Đen ở hàng 1, buộc Tướng thoái đáy rồi Xe (3,2) dứt điểm ở (0,2).',
+      'Tướng Đen đang đứng giữa cung. Dùng song Xe chiếu ép liên hoàn để dứt điểm trong đúng 2 nước.',
+    strategicHint: 'Nước đầu chiếu ép Tướng Đen lùi về hàng đáy, nước sau Xe thứ hai chém đáy kết liễu.',
+    hint: 'Nước 1: Xe cột 2, hàng 3 lên cột 2, hàng 2 chiếu ép Tướng lùi đáy; Nước 2: Xe cột 3, hàng 4 lên cột 3, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 1, 4),
@@ -296,18 +316,19 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
   },
 
   // =========================================================================
-  // 13–18: CAO THỦ (120 Xu)
+  // 13–18: CAO THỦ (80 Xu)
   // =========================================================================
   {
     id: 'puzzle-13-khai-cuoc-up',
-    title: 'Lật quân úp hóa giải sát cục',
+    title: 'Lật quân úp hóa giải áp lực',
     difficulty: 'Cao thủ',
     category: 'Khai cuộc lật quân',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'tactic',
     description:
-      'Quân úp ở vị trí Mã (9,1) đang ngắm thẳng Pháo Đen. Mở quân úp ở (9,1) theo nước Mã để ăn Pháo Đen và lộ hàng công!',
-    hint: 'Quân úp ở (9,1) nhảy lên (7,2) ăn Pháo Đen.',
+      'Pháo Đen xâm nhập sâu xuống trận địa Đỏ. Hãy tận dụng nước đi theo vị trí của quân úp nhà để phản đòn đoạt Pháo.',
+    strategicHint: 'Quân úp ở vị trí Mã vẫn đi theo nước Mã ở lượt lật đầu tiên — hãy kiểm tra tầm ăn của nó.',
+    hint: 'Đi quân úp ở cột 2, hàng 10 nhảy theo nước Mã lên cột 3, hàng 8 ăn Pháo Đen.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -323,11 +344,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Quân úp ăn quân úp phá trung lộ',
     difficulty: 'Cao thủ',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'tactic',
     description:
-      'Chuẩn luật Cờ Úp: quân úp được phép ăn trực tiếp quân úp đối phương và tự lật ngay. Kích hoạt quân úp ở vị trí Pháo (7,4) ăn quân úp đối phương qua đầu Sĩ/Tốt giữa!',
-    hint: 'Pháo úp tại (7,4) nhảy qua quân úp giữa (3,4) để ăn quân úp (0,4)? Không, (3,4) thẳng tới (0,4) có Tướng Đen -> hãy bắn quân úp ở (2,4) qua ngòi (4,4)!',
+      'Theo luật Cờ Úp, quân úp được phép ăn trực tiếp quân úp đối phương và tự lật ngay. Tìm nước khai hỏa đoạt quân trên trung lộ.',
+    strategicHint: 'Dùng quân úp đứng ở vị trí Pháo mượn quân chắn giữa trục 5 để ăn thẳng quân úp Đen.',
+    hint: 'Đi quân úp ở cột 5, hàng 8 bắn qua Sĩ Đen (cột 5, hàng 5) để ăn quân úp đối phương tại cột 5, hàng 3.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 3),
@@ -344,11 +366,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Thiết môn thuyên khóa cung',
     difficulty: 'Cao thủ',
     category: 'Sát cục 1 nước',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'mate',
     description:
-      'Tướng Đỏ ghim chặt Sĩ Đen trên trục dọc, Mã hậu trông cánh trái. Đưa Xe đánh thẳng vào sườn để tạo thế Thiết Môn Thuyên!',
-    hint: 'Đưa Xe từ (5,3) tiến thẳng lên (0,3) có Mã (2,2) bảo vệ.',
+      'Mặt Tướng Đỏ ghim chặt Sĩ Đen giữa cung. Tìm nước đánh sườn kết hợp Mã bảo vệ để hoàn tất đòn Thiết Môn Thuyên.',
+    strategicHint: 'Sĩ Đen bị ghim không thể rời lộ giữa; đưa Xe chém vào sườn cung có Mã giữ.',
+    hint: 'Đưa Xe từ cột 4, hàng 6 tiến thẳng lên cột 4, hàng 1 (có Mã tại cột 3, hàng 3 bảo vệ).',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -365,11 +388,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Xe Tượng liên hoàn (2 nước)',
     difficulty: 'Cao thủ',
     category: 'Sát cục 2 nước',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'mate',
     description:
-      'Tượng Đỏ vượt sông giữ tâm cung (2,4), hai Xe sẵn sàng phối hợp. Chiếu đáy ép Tướng Đen lọt xuống rồi Xe thứ hai khóa tuyến!',
-    hint: 'Nước 1: Xe (2,3) chém (0,3) ép Tướng Đen tiến (1,4), nước 2: Xe (2,1) tiến (1,1) chiếu bí.',
+      'Tượng Đỏ vượt sông yểm trợ từ xa, hai Xe sẵn sàng đánh vào cung Đen. Tìm chuỗi chiếu bí chính xác trong 2 nước.',
+    strategicHint: 'Chiếu hàng đáy trước để đẩy Tướng Đen xuống tuyến hai, rồi Xe còn lại khóa ngang dứt điểm.',
+    hint: 'Nước 1: Xe cột 4, hàng 3 tiến cột 4, hàng 1 ép Tướng Đen tiến cột 5, hàng 2; Nước 2: Xe cột 2, hàng 3 lên cột 2, hàng 2 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -388,14 +412,15 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
   },
   {
     id: 'puzzle-17-khai-cuoc-lat-ma-bat-xe',
-    title: 'Lật Mã góc bắt Pháo phản kích',
+    title: 'Lật Mã góc mở lộ Xe',
     difficulty: 'Cao thủ',
     category: 'Khai cuộc lật quân',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'tactic',
     description:
-      'Quân úp ở (9,7) đang đứng vị trí Mã. Hãy bật Mã nhảy vào vị trí tiền tiêu trung tâm vừa tránh bẫy vừa mở đường cho Xe nhà!',
-    hint: 'Đưa quân úp (9,7) nhảy Mã lên (7,6) vừa kiểm soát trung lộ vừa né Pháo.',
+      'Khai cuộc cánh phải: Xe nhà đang bị kẹt phía sau quân úp trong khi Pháo Đen nhắm trung lộ. Tìm nước lật quân giúp thông đường Xe và kiểm soát trung tâm.',
+    strategicHint: 'Bật quân úp ở ô Mã cánh phải nhảy vào trong để vừa mở lộ cho Xe vừa tránh rìa bàn.',
+    hint: 'Đi quân úp ở cột 8, hàng 10 nhảy Mã lên cột 7, hàng 8.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -412,11 +437,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Xe Tốt tàn cuộc công thành (2 nước)',
     difficulty: 'Cao thủ',
     category: 'Tàn cuộc',
-    rewardCoins: 120,
+    rewardCoins: 80,
     goalType: 'mate',
     description:
-      'Tàn cuộc kinh điển: Tướng Đỏ giữ lộ 4, Tốt Đỏ áp sát cùng Xe từ tuyến dưới lao lên. Dồn Tướng Đen sang góc rồi kết liễu trong đúng 2 nước!',
-    hint: 'Nước 1: Đẩy Tốt (2,4) lên (1,4) chiếu ghìm mặt Tướng ép Tướng Đen né sang (0,3), nước 2: Xe (4,1) chém lên (0,1)!',
+      'Tàn cuộc kinh điển: Tốt Đỏ đã áp sát mặt cung cùng Xe từ dưới lao lên. Tìm cách dồn Tướng Đen và chiếu bí trong đúng 2 nước.',
+    strategicHint: 'Dùng Tốt chiếu thẳng mặt có Tướng Đỏ trông lộ để ép Tướng Đen dạt sang cánh, rồi Xe chém hàng đáy.',
+    hint: 'Nước 1: Tốt cột 5, hàng 3 tiến cột 5, hàng 2 ép Tướng Đen né sang cột 4, hàng 1; Nước 2: Xe cột 2, hàng 5 tiến cột 2, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -434,18 +460,19 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
   },
 
   // =========================================================================
-  // 19–24: ĐẠI SƯ (160 Xu)
+  // 19–24: ĐẠI SƯ (100 Xu)
   // =========================================================================
   {
     id: 'puzzle-19-phe-xe-dan-tuong-2n',
     title: 'Phế Xe dẫn Tướng (2 nước)',
     difficulty: 'Đại sư',
     category: 'Sát cục 2 nước',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'mate',
     description:
-      'Tuyệt chiêu Đại sư: dùng Xe thứ nhất chiếu cảm tử thẳng mặt Tướng, kéo Tướng Đen rời trung tâm để Xe sau chém đáy dứt điểm!',
-    hint: 'Nước 1: Chém Xe (1,5) lên (0,5) buộc Tướng Đen ăn ra (0,5), nước 2: Xe (2,8) lao lên (0,8) chiếu bí!',
+      'Tướng Đen đang được Tốt che mặt trước nhưng cánh phải hở sườn. Tìm đòn hy sinh dẫn Tướng vào bẫy chiếu bí trong 2 nước.',
+    strategicHint: 'Phế một Xe chiếu sát mặt để kéo Tướng Đen rời trục giữa, mở đường cho Xe thứ hai chém đáy.',
+    hint: 'Nước 1: Xe cột 6, hàng 2 tiến cột 6, hàng 1 buộc Tướng Đen ăn ra; Nước 2: Xe cột 9, hàng 3 tiến cột 9, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -467,11 +494,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Mã Xe ẩm tuyền (2 nước)',
     difficulty: 'Đại sư',
     category: 'Sát cục 2 nước',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'mate',
     description:
-      'Thế sát cục Mã Xe tinh tế: nhảy Mã chiếu góc buộc Tướng Đen thoái đáy, rồi Xe tuyến biên chém ngang kết liễu!',
-    hint: 'Nước 1: Nhảy Mã (3,1) sang (2,3) chiếu Tướng (1,5) ép thoái (0,5), nước 2: Xe (3,8) tiến lên (0,8) chiếu bí!',
+      'Thế sát cục Mã – Xe tinh tế: Tướng Đen đứng lưng chừng cung. Tìm nước nhảy Mã ép góc và kết liễu trong 2 nước.',
+    strategicHint: 'Nhảy Mã chiếu đồng thời cắt đường tiến của Tướng Đen, buộc Tướng thoái đáy để Xe cánh phải dứt điểm.',
+    hint: 'Nước 1: Mã cột 2, hàng 4 nhảy sang cột 4, hàng 3 chiếu ép Tướng thoái cột 6, hàng 1; Nước 2: Xe cột 9, hàng 4 tiến cột 9, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 1, 5),
@@ -492,11 +520,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Lật Pháo ẩn tung đòn giết Tướng',
     difficulty: 'Đại sư',
     category: 'Đòn Cờ Úp',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'mate',
     description:
-      'Quân úp ở vị trí Pháo (7,4) của Đỏ chưa lật nhưng đã sẵn sàng kích hoạt qua ngòi giữa. Bật quân úp ở (7,4) chém thẳng mặt quân bảo vệ Đen để lập tức chiếu bí!',
-    hint: 'Đi quân úp (7,4) nhảy qua ngòi (2,4) ăn Sĩ Đen tại (0,4)? Không, (0,4) là Tướng Đen (ăn luôn Tướng Đen là chiếu thắng? Hãy đặt ngòi và quân Đen ở (1,4) bảo vệ!). Dùng Xe/Pháo úp ăn (1,4) chiếu bí!',
+      'Quân úp ở vị trí Pháo trung lộ chưa mở nhưng đã ngắm thẳng trục Tướng Đen qua ngòi Tốt. Tìm đòn lật quân chiếu bí trong 1 nước.',
+    strategicHint: 'Quân úp ở ô Pháo khi bắn ăn Sĩ Đen ở tâm cung sẽ tự lật thành quân mới gây sát cục trực tiếp.',
+    hint: 'Đi quân úp cột 5, hàng 8 nhảy qua ngòi Tốt (cột 5, hàng 3) ăn Sĩ Đen tại cột 5, hàng 2 để lật Xe chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -515,11 +544,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Sĩ Tượng Cờ Úp công thành (2 nước)',
     difficulty: 'Đại sư',
     category: 'Sát cục 2 nước',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'mate',
     description:
-      'Cờ thế độc quyền Cờ Úp: Xe chém đáy ép góc, Sĩ và Song Tượng qua sông tung đòn chéo kết liễu cung Đen trong 2 nước!',
-    hint: 'Nước 1: Xe (1,1) lên (0,1) ép Tướng Đen xuống (1,5), nước 2: Sĩ (1,7) chéo lên (0,6) có Tượng (2,8) che chở chiếu bí!',
+      'Thế cờ đặc trưng Cờ Úp: Sĩ và Song Tượng đã vượt sông vây chặt cung Đen. Tìm chuỗi chiếu bí độc đáo trong 2 nước.',
+    strategicHint: 'Dùng Xe chiếu đáy buộc Tướng Đen bước xuống, rồi tung đòn chéo bằng Sĩ chiến có Tượng yểm trợ.',
+    hint: 'Nước 1: Xe cột 2, hàng 2 tiến cột 2, hàng 1 ép Tướng Đen xuống cột 6, hàng 2; Nước 2: Sĩ cột 8, hàng 2 chéo lên cột 7, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 5),
@@ -540,11 +570,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Khai cuộc Pháo úp phản công biên',
     difficulty: 'Đại sư',
     category: 'Khai cuộc lật quân',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'tactic',
     description:
-      'Quân úp ở vị trí Pháo (7,1) phát hiện Xe Đen ở (1,1) đang treo đầu pháo sau quân úp (4,1). Bật Pháo úp gặt luôn Xe Đen!',
-    hint: 'Dùng quân úp (7,1) bắn qua quân úp (4,1) ăn gọn Xe Đen tại (1,1).',
+      'Xe Đen lộ diện sớm trên cánh trái nhưng lại đứng sau một quân úp. Hãy khai thác đường bắn của quân úp nhà để đoạt Xe.',
+    strategicHint: 'Dùng quân úp đứng tại vị trí Pháo mượn quân úp đối phương làm ngòi để ăn gọn Xe Đen.',
+    hint: 'Đi quân úp cột 2, hàng 8 bắn qua quân úp cột 2, hàng 5 ăn Xe Đen tại cột 2, hàng 2.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 0, 4),
@@ -561,11 +592,12 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     title: 'Đoản đao tuyệt sát (Đại sư 2 nước)',
     difficulty: 'Đại sư',
     category: 'Tàn cuộc',
-    rewardCoins: 160,
+    rewardCoins: 100,
     goalType: 'mate',
     description:
-      'Thế tàn cuộc tinh tế bậc Đại sư: kết hợp mặt Tướng Đỏ, Pháo làm ngòi và Xe sát thủ để khóa chết cung Đen trong đúng 2 nước.',
-    hint: 'Nước 1: Đưa Xe (2,3) chém (1,3) hay (2,5)->(1,5)? Giả thử nước 1 chiếu ép Tướng Đen lùi góc rồi đòn Pháo/Xe kết liễu!',
+      'Tàn cuộc bậc Đại sư: kết hợp mặt Tướng Đỏ, Tốt khóa trung tâm và song Xe để khóa chết cung Đen trong đúng 2 nước.',
+    strategicHint: 'Chiếu ngang ở tuyến hai để đẩy Tướng Đen lùi về hàng đáy, sau đó Xe cánh trái dứt điểm.',
+    hint: 'Nước 1: Xe cột 6, hàng 3 tiến cột 6, hàng 2 ép Tướng Đen lùi về cột 5, hàng 1; Nước 2: Xe cột 3, hàng 4 tiến cột 3, hàng 1 chiếu bí.',
     turn: 'red',
     pieces: [
       p(1, 'black', 'G', 1, 4),
@@ -582,3 +614,41 @@ export const CO_UP_PUZZLES: PuzzleDef[] = [
     ],
   },
 ];
+
+const VALID_PUZZLE_ID_SET = new Set(CO_UP_PUZZLES.map((item) => item.id));
+
+export function findPuzzleById(id: string): PuzzleDef | undefined {
+  return CO_UP_PUZZLES.find((item) => item.id === id);
+}
+
+/**
+ * Deduplicates and removes stale/unknown puzzle IDs so the solved counter
+ * ALWAYS matches the exact solved count in CO_UP_PUZZLES.
+ */
+export function normalizeSolvedPuzzles(ids: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (typeof id === 'string' && VALID_PUZZLE_ID_SET.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Calculates exact coin reward for a first-time puzzle solve taking hint penalties into account:
+ * - Tier 0 (no hint): 100%
+ * - Tier 1 (strategic hint): 80%
+ * - Tier 2 (move coordinate hint): 50%
+ */
+export function calculatePuzzleReward(
+  baseCoins: number,
+  hintLevel: PuzzleHintTier = 0,
+): number {
+  const safeBase = Math.max(0, Math.round(baseCoins));
+  const mult = PUZZLE_HINT_REWARD_MULTIPLIER[hintLevel] ?? 1;
+  return Math.max(0, Math.round(safeBase * mult));
+}

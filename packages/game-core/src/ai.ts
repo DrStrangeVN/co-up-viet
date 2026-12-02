@@ -112,30 +112,43 @@ export const BOT_LEVEL_CONFIGS: Record<BotLevel, BotSearchConfig> = {
 };
 
 export const BOT_LEVEL_LABELS: Record<BotLevel, string> = {
-  easy: 'Tập sự',
-  medium: 'Kỳ sĩ',
-  hard: 'Cao thủ',
-  master: 'Đại sư',
-  grandmaster: 'Đặc cấp Đại sư',
-  legend: 'Kỳ Thánh',
+  easy: 'Bot Cấp 1 · Nhập môn',
+  medium: 'Bot Cấp 2 · Cơ bản',
+  hard: 'Bot Cấp 3 · Trung cấp',
+  master: 'Bot Cấp 4 · Nâng cao',
+  grandmaster: 'Bot Cấp 5 · Chuyên sâu',
+  legend: 'Bot Cấp 6 · Cực đại',
 };
 
+export const BOT_LEVEL_SHORT_LABELS: Record<BotLevel, string> = {
+  easy: 'Cấp 1/6',
+  medium: 'Cấp 2/6',
+  hard: 'Cấp 3/6',
+  master: 'Cấp 4/6',
+  grandmaster: 'Cấp 5/6',
+  legend: 'Cấp 6/6',
+};
+
+/**
+ * Internal heuristic strength indices (kept for legacy compatibility only).
+ * UI displays honest engine tier labels ("Bot Cấp 1–6") rather than uncalibrated Elo claims.
+ */
 export const BOT_LEVEL_ELOS: Record<BotLevel, number> = {
   easy: 1050,
-  medium: 1350,
-  hard: 1650,
-  master: 1900,
-  grandmaster: 2150,
-  legend: 2400,
+  medium: 1250,
+  hard: 1450,
+  master: 1650,
+  grandmaster: 1850,
+  legend: 2050,
 };
 
 export const BOT_LEVEL_DESCRIPTIONS: Record<BotLevel, string> = {
-  easy: 'Tìm 1 lớp, đôi lúc sơ hở — hợp người mới làm quen.',
-  medium: 'Tìm 2 lớp + Quiescence — đánh chắc cờ, biết ăn đổi.',
-  hard: 'Tìm 3 lớp + gia hạn chiếu & đánh giá Pháo đầu, lộ Xe.',
-  master: 'Tìm 4 lớp + cắt tỉa Null-Move & LMR — áp lực trung cuộc mạnh.',
-  grandmaster: 'Tìm 5 lớp + ghi nhớ Killer/History — giữ đòn phối hợp sâu.',
-  legend: 'Tìm 6 lớp toàn phần + tránh lặp hòa — sát cục cực gắt.',
+  easy: 'Tìm sâu 1 nước, đôi lúc sơ hở — hợp người mới làm quen luật lật quân.',
+  medium: 'Tìm sâu 2 nước + đọc đổi quân — đánh chắc cơ bản, tránh mất quân vô lý.',
+  hard: 'Tìm sâu 3 nước + gia hạn chiếu & đánh giá Pháo đầu, lộ Xe.',
+  master: 'Tìm sâu 4 nước + cắt tỉa Null-Move & LMR — phản công trung cuộc sắc.',
+  grandmaster: 'Tìm sâu 5 nước + ghi nhớ đòn phối hợp — giữ thế chủ động liên tục.',
+  legend: 'Tìm sâu 6 nước toàn phần + tránh lặp hòa — tính sát cục sâu nhất của engine.',
 };
 
 const MATE_SCORE = 100_000;
